@@ -1,0 +1,45 @@
+:host {
+  display: block;
+}
+
+.account {
+  gap: var(--fp-space-2);
+  max-width: 16rem;
+  text-align: left;
+}
+
+.account-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.account-name,
+.account-organization {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.account-name {
+  font-weight: var(--fp-font-weight-medium);
+  color: var(--fp-color-text);
+}
+
+.account-organization {
+  font-size: var(--fp-font-size-xs);
+  color: var(--fp-color-text-muted);
+}
+
+.caret {
+  font-size: var(--fp-font-size-xs);
+  color: var(--fp-color-text-muted);
+}
+
+@media (max-width: 639.98px) {
+  .account-text,
+  .caret {
+    display: none;
+  }
+}

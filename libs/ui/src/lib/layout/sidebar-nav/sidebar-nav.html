@@ -1,0 +1,30 @@
+<nav class="nav" [attr.aria-label]="ariaLabel()">
+  @for (section of sections(); track $index) {
+  <div class="section">
+    @if (section.label && !collapsed()) {
+    <div class="section-label">{{ section.label }}</div>
+    }
+    <ul class="items">
+      @for (item of section.items; track item.route) {
+      <li>
+        <a
+          class="item"
+          [routerLink]="item.route"
+          routerLinkActive="active"
+          ariaCurrentWhenActive="page"
+          [attr.aria-label]="collapsed() ? item.label : null"
+          [pTooltip]="collapsed() ? item.label : undefined"
+          tooltipPosition="right"
+          (click)="navigate.emit()"
+        >
+          <i class="icon" [class]="item.icon" aria-hidden="true"></i>
+          @if (!collapsed()) {
+          <span class="label">{{ item.label }}</span>
+          }
+        </a>
+      </li>
+      }
+    </ul>
+  </div>
+  }
+</nav>

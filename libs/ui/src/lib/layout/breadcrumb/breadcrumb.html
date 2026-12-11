@@ -1,0 +1,25 @@
+<nav aria-label="Breadcrumb">
+  <ol class="trail">
+    @if (home(); as home) {
+    <li class="entry">
+      <a
+        class="crumb home"
+        [routerLink]="home.url"
+        [attr.aria-label]="home.label"
+      >
+        <i class="pi pi-home" aria-hidden="true"></i>
+      </a>
+    </li>
+    } @for (item of items(); track item.url; let first = $first, last = $last) {
+    <li class="entry">
+      @if (home() || !first) {
+      <i class="pi pi-angle-right separator" aria-hidden="true"></i>
+      } @if (last) {
+      <span class="crumb current" aria-current="page">{{ item.label }}</span>
+      } @else {
+      <a class="crumb" [routerLink]="item.url">{{ item.label }}</a>
+      }
+    </li>
+    }
+  </ol>
+</nav>

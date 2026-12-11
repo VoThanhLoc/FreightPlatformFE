@@ -1,0 +1,10 @@
+{
+  "name": "auth",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/auth/src",
+  "prefix": "fp-auth",
+  "projectType": "library",
+  "tags": ["scope:shared", "type:auth"],
+  "// targets": "to see all targets run: nx show project auth --web",
+  "targets": {}
+}

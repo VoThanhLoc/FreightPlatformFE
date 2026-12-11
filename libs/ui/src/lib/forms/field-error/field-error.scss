@@ -1,0 +1,12 @@
+:host {
+  display: block;
+}
+
+.field-error {
+  display: flex;
+  gap: var(--fp-space-1);
+  align-items: center;
+  margin-top: var(--fp-space-1);
+  color: var(--fp-color-danger);
+  font-size: var(--fp-font-size-xs);
+}

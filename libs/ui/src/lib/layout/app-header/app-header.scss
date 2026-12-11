@@ -1,0 +1,24 @@
+:host {
+  display: block;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--fp-space-3);
+  height: var(--fp-header-height);
+  padding: 0 var(--fp-space-4);
+  background: var(--fp-color-surface);
+  border-bottom: 1px solid var(--fp-color-border);
+}
+
+.breadcrumb {
+  flex: 1 1 auto;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--fp-space-1);
+  flex: none;
+}

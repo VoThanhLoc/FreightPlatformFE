@@ -1,0 +1,140 @@
+<fp-ui-page-container
+  heading="Users"
+  description="Look up an account by its user ID. Read-only."
+>
+  <form class="lookup" (submit)="search($event)" novalidate role="search">
+    <div class="field">
+      <label [for]="fieldId">User ID</label>
+      <input
+        pInputText
+        type="text"
+        [id]="fieldId"
+        [formControl]="userId"
+        autocomplete="off"
+        spellcheck="false"
+        maxlength="64"
+        placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+        [attr.aria-invalid]="!!userIdError()"
+        [attr.aria-describedby]="userIdError() ? fieldErrorId : null"
+      />
+      <fp-ui-field-error [fieldId]="fieldId" [message]="userIdError()" />
+    </div>
+    <button pButton type="submit" class="submit" [loading]="loading()">
+      <i class="pi pi-search" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Search</span>
+    </button>
+  </form>
+
+  <section class="result" aria-live="polite">
+    @switch (state().kind) { @case ('loading') {
+    <fp-ui-loading-state message="Looking up the user…" />
+    } @case ('not-found') {
+    <fp-ui-empty-state
+      icon="pi pi-user-minus"
+      heading="User not found"
+      message="No account has this user ID."
+    />
+    } @case ('forbidden') {
+    <fp-ui-error-state
+      heading="Permission denied"
+      message="Your account is not allowed to look up users. This requires the IDENTITY.USER.READ platform permission."
+      [retryLabel]="null"
+    />
+    } @case ('rejected') {
+    <fp-ui-error-state
+      heading="Invalid user ID"
+      message="The service did not accept this user ID. Check it and search again."
+      [retryLabel]="null"
+    />
+    } @case ('rate-limited') {
+    <fp-ui-error-state
+      heading="Too many requests"
+      [message]="rateLimitMessage() ?? undefined"
+      (retry)="retry()"
+    />
+    } @case ('failed') {
+    <fp-ui-error-state
+      heading="The lookup failed"
+      message="The service could not be reached or failed. Try again."
+      (retry)="retry()"
+    >
+      @if (failureTraceId(); as traceId) {
+      <p class="trace">Reference: <code>{{ traceId }}</code></p>
+      }
+    </fp-ui-error-state>
+    } } @if (foundUser(); as user) {
+    <article class="user" aria-labelledby="fpa-user-name">
+      <header class="user-header">
+        <h2 id="fpa-user-name">{{ user.fullName }}</h2>
+        <fp-ui-status-tag
+          [status]="user.status"
+          [severity]="user.status === 'Active' ? 'success' : 'warn'"
+        />
+      </header>
+      <dl class="details">
+        <dt>User ID</dt>
+        <dd><code>{{ user.id }}</code></dd>
+
+        <dt>E-mail</dt>
+        <dd>
+          @if (user.email; as email) { {{ email }}
+          <span class="verification"
+            >{{ user.emailVerified ? '(verified)' : '(not verified)' }}</span
+          >
+          } @else {
+          <span class="none">None</span>
+          }
+        </dd>
+
+        <dt>Phone number</dt>
+        <dd>
+          @if (user.phoneNumber; as phone) { {{ phone }}
+          <span class="verification"
+            >{{ user.phoneVerified ? '(verified)' : '(not verified)' }}</span
+          >
+          } @else {
+          <span class="none">None</span>
+          }
+        </dd>
+
+        <dt>Avatar URL</dt>
+        <dd>
+          @if (user.avatarUrl; as url) {
+          <span class="url">{{ url }}</span>
+          } @else {
+          <span class="none">None</span>
+          }
+        </dd>
+
+        <dt>Created</dt>
+        <dd>{{ formatDate(user.createdAt) }}</dd>
+
+        <dt>Last sign-in</dt>
+        <dd>
+          @if (user.lastLoginAt; as last) { {{ formatDate(last) }} } @else {
+          <span class="none">Never</span>
+          }
+        </dd>
+
+        <dt>Platform roles</dt>
+        <dd>
+          @for (role of user.roles; track role) {
+          <code class="chip">{{ role }}</code>
+          } @empty {
+          <span class="none">None</span>
+          }
+        </dd>
+
+        <dt>Platform permissions</dt>
+        <dd>
+          @for (permission of user.permissions; track permission) {
+          <code class="chip">{{ permission }}</code>
+          } @empty {
+          <span class="none">None</span>
+          }
+        </dd>
+      </dl>
+    </article>
+    }
+  </section>
+</fp-ui-page-container>

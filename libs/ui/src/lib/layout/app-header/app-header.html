@@ -1,0 +1,38 @@
+<header class="header">
+  <button
+    pButton
+    type="button"
+    class="toggle"
+    severity="secondary"
+    [text]="true"
+    [rounded]="true"
+    aria-label="Toggle navigation"
+    [attr.aria-expanded]="sidebarExpanded()"
+    [attr.aria-controls]="sidebarId()"
+    (click)="toggleSidebar.emit()"
+  >
+    <i class="pi pi-bars" pButtonIcon aria-hidden="true"></i>
+  </button>
+
+  <fp-ui-breadcrumb class="breadcrumb" />
+
+  <div class="actions">
+    <!-- Placeholder: notifications are not implemented yet. -->
+    <button
+      pButton
+      type="button"
+      class="notifications"
+      severity="secondary"
+      [text]="true"
+      [rounded]="true"
+      aria-label="Notifications"
+      aria-disabled="true"
+      title="Notifications are not available yet"
+    >
+      <i class="pi pi-bell" pButtonIcon aria-hidden="true"></i>
+    </button>
+
+    <!-- Account area supplied by the application (signed-in user, organization). -->
+    <ng-content />
+  </div>
+</header>

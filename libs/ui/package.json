@@ -1,0 +1,8 @@
+{
+  "name": "@freight-platform/ui",
+  "private": true,
+  "sideEffects": [
+    "*.css",
+    "*.scss"
+  ]
+}

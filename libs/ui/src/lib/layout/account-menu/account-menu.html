@@ -1,0 +1,37 @@
+<button
+  pButton
+  type="button"
+  class="account"
+  severity="secondary"
+  [text]="true"
+  aria-haspopup="menu"
+  [attr.aria-expanded]="open()"
+  [attr.aria-controls]="menuId"
+  (click)="menu.toggle($event)"
+>
+  <p-avatar
+    [label]="initials()"
+    shape="circle"
+    styleClass="avatar"
+    aria-hidden="true"
+  />
+  <span class="account-text">
+    <span class="account-name">{{ name() }}</span>
+    @if (showOrganizations()) {
+    <span class="account-organization">
+      {{ activeOrganization()?.name ?? 'No organization' }}
+    </span>
+    }
+  </span>
+  <i class="pi pi-angle-down caret" aria-hidden="true"></i>
+</button>
+
+<p-menu
+  #menu
+  [id]="menuId"
+  [model]="items()"
+  [popup]="true"
+  appendTo="body"
+  (onShow)="open.set(true)"
+  (onHide)="open.set(false)"
+/>

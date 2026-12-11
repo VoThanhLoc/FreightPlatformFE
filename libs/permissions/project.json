@@ -1,0 +1,10 @@
+{
+  "name": "permissions",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/permissions/src",
+  "prefix": "fp-perm",
+  "projectType": "library",
+  "tags": ["scope:shared", "type:permissions"],
+  "// targets": "to see all targets run: nx show project permissions --web",
+  "targets": {}
+}

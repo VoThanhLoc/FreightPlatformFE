@@ -1,0 +1,103 @@
+{
+  "name": "web-admin",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "prefix": "fpa",
+  "sourceRoot": "apps/web-admin/src",
+  "tags": ["scope:web-admin", "type:app"],
+  "targets": {
+    "build": {
+      "executor": "@angular/build:application",
+      "outputs": ["{options.outputPath}"],
+      "defaultConfiguration": "production",
+      "options": {
+        "outputPath": "dist/apps/web-admin",
+        "browser": "apps/web-admin/src/main.ts",
+        "tsConfig": "apps/web-admin/tsconfig.app.json",
+        "inlineStyleLanguage": "scss",
+        "assets": [
+          {
+            "glob": "**/*",
+            "input": "apps/web-admin/public"
+          }
+        ],
+        "styles": [
+          "node_modules/primeicons/primeicons.css",
+          "apps/web-admin/src/styles.scss"
+        ],
+        "stylePreprocessorOptions": {
+          "includePaths": ["libs/ui/src/styles"]
+        }
+      },
+      "configurations": {
+        "production": {
+          "budgets": [
+            {
+              "type": "initial",
+              "maximumWarning": "700kb",
+              "maximumError": "1mb"
+            },
+            {
+              "type": "anyComponentStyle",
+              "maximumWarning": "4kb",
+              "maximumError": "8kb"
+            }
+          ],
+          "outputHashing": "all"
+        },
+        "development": {
+          "optimization": false,
+          "extractLicenses": false,
+          "sourceMap": true,
+          "baseHref": "/admin/",
+          "fileReplacements": [
+            {
+              "replace": "apps/web-admin/src/environments/environment.ts",
+              "with": "apps/web-admin/src/environments/environment.development.ts"
+            }
+          ]
+        }
+      }
+    },
+    "serve": {
+      "continuous": true,
+      "readyWhen": {
+        "signal": true
+      },
+      "executor": "@angular/build:dev-server",
+      "defaultConfiguration": "development",
+      "options": {
+        "port": 4300,
+        "proxyConfig": "apps/web-admin/proxy.conf.json"
+      },
+      "configurations": {
+        "production": {
+          "buildTarget": "web-admin:build:production"
+        },
+        "development": {
+          "buildTarget": "web-admin:build:development"
+        }
+      }
+    },
+    "test": {
+      "executor": "@angular/build:unit-test",
+      "options": {
+        "watch": false
+      }
+    },
+    "serve-static": {
+      "continuous": true,
+      "readyWhen": {
+        "signal": true
+      },
+      "dependsOn": ["build"],
+      "executor": "@nx/web:file-server",
+      "options": {
+        "buildTarget": "web-admin:build",
+        "port": 4300,
+        "staticFilePath": "dist/apps/web-admin/browser",
+        "spa": true
+      }
+    }
+  }
+}

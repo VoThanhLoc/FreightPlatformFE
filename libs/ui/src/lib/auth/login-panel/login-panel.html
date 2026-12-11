@@ -1,0 +1,74 @@
+<main class="page">
+  <section class="card" aria-labelledby="fp-login-heading">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"
+        ><i class="pi pi-truck"></i
+      ></span>
+      <span class="brand-name">{{ productName() }}</span>
+      @if (productLabel(); as label) {
+      <span class="brand-label">{{ label }}</span>
+      }
+    </div>
+
+    <h1 id="fp-login-heading" class="heading">Sign in</h1>
+
+    @if (notice(); as message) {
+    <p class="notice" role="status">
+      <i class="pi pi-info-circle" aria-hidden="true"></i>{{ message }}
+    </p>
+    } @if (error(); as message) {
+    <p class="error" role="alert">
+      <i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ message }}
+    </p>
+    }
+
+    <div class="supplement"><ng-content /></div>
+
+    <form class="form" [formGroup]="form" (ngSubmit)="submit()" novalidate>
+      <div class="field">
+        <label for="fp-login-identifier">E-mail or phone number</label>
+        <input
+          pInputText
+          id="fp-login-identifier"
+          type="text"
+          formControlName="identifier"
+          autocomplete="username"
+          maxlength="254"
+          [attr.aria-invalid]="invalid('identifier')"
+          [attr.aria-describedby]="invalid('identifier') ? 'fp-login-identifier-error' : null"
+        />
+        @if (invalid('identifier')) {
+        <small id="fp-login-identifier-error" class="field-error">
+          Enter your e-mail address or phone number.
+        </small>
+        }
+      </div>
+
+      <div class="field">
+        <label for="fp-login-password">Password</label>
+        <input
+          pInputText
+          id="fp-login-password"
+          type="password"
+          formControlName="password"
+          autocomplete="current-password"
+          maxlength="128"
+          [attr.aria-invalid]="invalid('password')"
+          [attr.aria-describedby]="invalid('password') ? 'fp-login-password-error' : null"
+        />
+        @if (invalid('password')) {
+        <small id="fp-login-password-error" class="field-error">
+          Enter your password.
+        </small>
+        }
+      </div>
+
+      <button pButton type="submit" class="submit" [disabled]="busy()">
+        @if (busy()) {
+        <i class="pi pi-spin pi-spinner" pButtonIcon aria-hidden="true"></i>
+        }
+        <span pButtonLabel>{{ busy() ? 'Signing in…' : 'Sign in' }}</span>
+      </button>
+    </form>
+  </section>
+</main>

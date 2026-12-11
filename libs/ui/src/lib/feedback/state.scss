@@ -1,0 +1,47 @@
+// Shared layout for loading / empty / error states.
+:host {
+  display: block;
+}
+
+.state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--fp-space-3);
+  padding: var(--fp-space-12) var(--fp-space-6);
+  text-align: center;
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+}
+
+.state-icon {
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 50%;
+  font-size: 1.25rem;
+  background: var(--fp-color-primary-soft);
+  color: var(--fp-color-primary);
+}
+
+.state-heading {
+  font-size: var(--fp-font-size-lg);
+}
+
+.state-message {
+  max-width: 32rem;
+  margin: 0;
+  color: var(--fp-color-text-muted);
+}
+
+.state-actions {
+  display: flex;
+  gap: var(--fp-space-2);
+  margin-top: var(--fp-space-2);
+
+  &:empty {
+    display: none;
+  }
+}

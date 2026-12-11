@@ -1,0 +1,50 @@
+<a class="skip-link" href="#fp-main-content" (click)="skipToContent($event)">
+  Skip to main content
+</a>
+
+<div
+  class="shell"
+  [class.desktop]="isDesktop()"
+  [class.rail]="rail()"
+  [class.drawer-open]="drawerVisible()"
+>
+  <aside class="sidebar" [id]="sidebarId">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"
+        ><i class="pi pi-truck"></i
+      ></span>
+      @if (!rail()) {
+      <span class="brand-text">
+        <span class="brand-name">{{ productName() }}</span>
+        @if (productLabel(); as label) {
+        <span class="brand-label">{{ label }}</span>
+        }
+      </span>
+      }
+    </div>
+    <fp-ui-sidebar-nav
+      class="sidebar-nav"
+      [sections]="navigation()"
+      [collapsed]="rail()"
+      (navigate)="closeDrawer()"
+    />
+  </aside>
+
+  @if (drawerVisible()) {
+  <div class="backdrop" aria-hidden="true" (click)="closeDrawer()"></div>
+  }
+
+  <div class="main-column">
+    <fp-ui-app-header
+      class="header"
+      [sidebarExpanded]="sidebarExpanded()"
+      [sidebarId]="sidebarId"
+      (toggleSidebar)="toggleSidebar()"
+    >
+      <ng-content select="[fpHeaderAccount]" />
+    </fp-ui-app-header>
+    <main #main id="fp-main-content" class="content" tabindex="-1">
+      <ng-content />
+    </main>
+  </div>
+</div>

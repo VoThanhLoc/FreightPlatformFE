@@ -1,0 +1,124 @@
+:host {
+  display: block;
+}
+
+.page {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: var(--fp-space-6);
+  background: var(--fp-color-bg);
+}
+
+.card {
+  width: 100%;
+  max-width: 24rem;
+  padding: var(--fp-space-8);
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+  box-shadow: var(--fp-shadow-sm);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--fp-space-2);
+  margin-bottom: var(--fp-space-6);
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--fp-radius-md);
+  background: var(--fp-color-primary);
+  color: #fff;
+}
+
+.brand-name {
+  font-weight: var(--fp-font-weight-semibold);
+}
+
+.brand-label {
+  color: var(--fp-color-text-muted);
+}
+
+.heading {
+  margin: 0 0 var(--fp-space-4);
+  font-size: var(--fp-font-size-xl);
+}
+
+.notice,
+.error {
+  display: flex;
+  gap: var(--fp-space-2);
+  align-items: flex-start;
+  margin: 0 0 var(--fp-space-4);
+  padding: var(--fp-space-3);
+  border-radius: var(--fp-radius-md);
+  font-size: var(--fp-font-size-sm);
+
+  .pi {
+    margin-top: 0.15rem;
+  }
+}
+
+.notice {
+  background: var(--fp-color-primary-soft);
+  color: var(--fp-color-text);
+}
+
+.error {
+  background: var(--fp-color-danger-soft);
+  color: var(--fp-color-danger);
+}
+
+// Application content projected under the messages (e.g. "Try again", "Sign out").
+.supplement {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-3);
+  margin: 0 0 var(--fp-space-4);
+  font-size: var(--fp-font-size-sm);
+
+  &:empty {
+    display: none;
+  }
+
+  p {
+    margin: 0;
+  }
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-4);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-1);
+
+  label {
+    font-size: var(--fp-font-size-sm);
+    font-weight: var(--fp-font-weight-medium);
+  }
+
+  input {
+    width: 100%;
+  }
+}
+
+.field-error {
+  color: var(--fp-color-danger);
+  font-size: var(--fp-font-size-xs);
+}
+
+.submit {
+  width: 100%;
+  margin-top: var(--fp-space-2);
+}

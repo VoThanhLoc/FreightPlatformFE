@@ -1,0 +1,109 @@
+{
+  "name": "web-portal",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "prefix": "fp",
+  "sourceRoot": "apps/web-portal/src",
+  "tags": ["scope:web-portal", "type:app"],
+  "targets": {
+    "build": {
+      "executor": "@angular/build:application",
+      "outputs": ["{options.outputPath}"],
+      "defaultConfiguration": "production",
+      "options": {
+        "outputPath": "dist/apps/web-portal",
+        "browser": "apps/web-portal/src/main.ts",
+        "tsConfig": "apps/web-portal/tsconfig.app.json",
+        "inlineStyleLanguage": "scss",
+        "assets": [
+          {
+            "glob": "**/*",
+            "input": "apps/web-portal/public"
+          }
+        ],
+        "styles": [
+          "node_modules/primeicons/primeicons.css",
+          "apps/web-portal/src/styles.scss"
+        ],
+        "stylePreprocessorOptions": {
+          "includePaths": ["libs/ui/src/styles"]
+        }
+      },
+      "configurations": {
+        "production": {
+          "budgets": [
+            {
+              "type": "initial",
+              "maximumWarning": "700kb",
+              "maximumError": "1mb"
+            },
+            {
+              "type": "anyComponentStyle",
+              "maximumWarning": "4kb",
+              "maximumError": "8kb"
+            }
+          ],
+          "outputHashing": "all"
+        },
+        "development": {
+          "optimization": false,
+          "extractLicenses": false,
+          "sourceMap": true,
+          "fileReplacements": [
+            {
+              "replace": "apps/web-portal/src/environments/environment.ts",
+              "with": "apps/web-portal/src/environments/environment.development.ts"
+            }
+          ]
+        }
+      }
+    },
+    "serve": {
+      "continuous": true,
+      "readyWhen": {
+        "signal": true
+      },
+      "dependsOn": [
+        {
+          "projects": "web-admin",
+          "target": "serve",
+          "waitFor": "ready"
+        }
+      ],
+      "executor": "@angular/build:dev-server",
+      "defaultConfiguration": "development",
+      "options": {
+        "port": 4200,
+        "proxyConfig": "apps/web-portal/proxy.conf.mjs"
+      },
+      "configurations": {
+        "production": {
+          "buildTarget": "web-portal:build:production"
+        },
+        "development": {
+          "buildTarget": "web-portal:build:development"
+        }
+      }
+    },
+    "test": {
+      "executor": "@angular/build:unit-test",
+      "options": {
+        "watch": false
+      }
+    },
+    "serve-static": {
+      "continuous": true,
+      "readyWhen": {
+        "signal": true
+      },
+      "dependsOn": ["build"],
+      "executor": "@nx/web:file-server",
+      "options": {
+        "buildTarget": "web-portal:build",
+        "port": 4200,
+        "staticFilePath": "dist/apps/web-portal/browser",
+        "spa": true
+      }
+    }
+  }
+}

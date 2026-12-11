@@ -1,0 +1,10 @@
+{
+  "name": "api",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/api/src",
+  "prefix": "fp-api",
+  "projectType": "library",
+  "tags": ["scope:shared", "type:api"],
+  "// targets": "to see all targets run: nx show project api --web",
+  "targets": {}
+}

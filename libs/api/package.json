@@ -1,0 +1,5 @@
+{
+  "name": "@freight-platform/api",
+  "private": true,
+  "sideEffects": false
+}

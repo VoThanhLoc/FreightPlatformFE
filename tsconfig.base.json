@@ -1,0 +1,36 @@
+{
+  "compileOnSave": false,
+  "compilerOptions": {
+    "rootDir": ".",
+    "sourceMap": true,
+    "declaration": false,
+    "moduleResolution": "bundler",
+    "emitDecoratorMetadata": false,
+    "experimentalDecorators": true,
+    "importHelpers": true,
+    "isolatedModules": true,
+    "target": "es2022",
+    "module": "preserve",
+    "lib": ["es2022", "dom"],
+    "skipLibCheck": true,
+    "skipDefaultLibCheck": true,
+    "baseUrl": ".",
+    "paths": {
+      "@freight-platform/models": ["./libs/models/src/index.ts"],
+      "@freight-platform/models/testing": ["./libs/models/src/testing.ts"],
+      "@freight-platform/utils": ["./libs/utils/src/index.ts"],
+      "@freight-platform/ui": ["./libs/ui/src/index.ts"],
+      "@freight-platform/api": ["./libs/api/src/index.ts"],
+      "@freight-platform/auth": ["./libs/auth/src/index.ts"],
+      "@freight-platform/auth/testing": ["./libs/auth/src/testing.ts"],
+      "@freight-platform/permissions": ["./libs/permissions/src/index.ts"]
+    },
+    "strict": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "exclude": ["node_modules", "tmp"]
+}

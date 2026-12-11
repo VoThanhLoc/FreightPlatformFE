@@ -1,0 +1,115 @@
+// FreightPlatform global design tokens and base styles.
+// Included by each application's styles.scss via `@use 'freight-ui';`.
+// Colors reference PrimeNG theme variables (injected at runtime by provideUi()),
+// with static fallbacks so the layout stays readable before the theme loads.
+
+:root {
+  // Typography
+  --fp-font-family:
+    system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    sans-serif;
+  --fp-font-size-xs: 0.75rem;
+  --fp-font-size-sm: 0.8125rem;
+  --fp-font-size-base: 0.875rem;
+  --fp-font-size-lg: 1rem;
+  --fp-font-size-xl: 1.25rem;
+  --fp-font-size-2xl: 1.5rem;
+  --fp-font-weight-medium: 500;
+  --fp-font-weight-semibold: 600;
+  --fp-line-height: 1.5;
+
+  // Spacing scale (4px base)
+  --fp-space-1: 0.25rem;
+  --fp-space-2: 0.5rem;
+  --fp-space-3: 0.75rem;
+  --fp-space-4: 1rem;
+  --fp-space-5: 1.25rem;
+  --fp-space-6: 1.5rem;
+  --fp-space-8: 2rem;
+  --fp-space-12: 3rem;
+
+  // Shape and elevation
+  --fp-radius-sm: 0.375rem;
+  --fp-radius-md: 0.5rem;
+  --fp-shadow-sm: 0 1px 2px rgb(15 23 42 / 0.06);
+  --fp-shadow-lg: 0 10px 30px rgb(15 23 42 / 0.18);
+
+  // Colors
+  --fp-color-primary: var(--p-primary-color, #2563eb);
+  --fp-color-primary-soft: var(--p-primary-50, #eff6ff);
+  --fp-color-bg: var(--p-surface-50, #f8fafc);
+  --fp-color-surface: var(--p-surface-0, #ffffff);
+  --fp-color-border: var(--p-surface-200, #e2e8f0);
+  --fp-color-text: var(--p-surface-900, #0f172a);
+  --fp-color-text-muted: var(--p-surface-500, #64748b);
+  --fp-color-danger: var(--p-red-600, #dc2626);
+  --fp-color-danger-soft: var(--p-red-50, #fef2f2);
+  --fp-color-focus: var(--p-primary-color, #2563eb);
+
+  // Layout
+  --fp-header-height: 3.5rem;
+  --fp-sidebar-width: 16rem;
+  --fp-sidebar-collapsed-width: 4.5rem;
+  --fp-content-max-width: 90rem;
+  --fp-transition-fast: 150ms ease;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  font-family: var(--fp-font-family);
+  font-size: var(--fp-font-size-base);
+  line-height: var(--fp-line-height);
+  color: var(--fp-color-text);
+  background: var(--fp-color-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  line-height: 1.25;
+  font-weight: var(--fp-font-weight-semibold);
+}
+
+// Links styled as PrimeNG buttons (`<a pButton>`) must not inherit link underlines.
+a.p-button {
+  text-decoration: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--fp-color-focus);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+// Account menu popup (rendered in <body>): mark the active organization.
+.p-menu .active-organization .p-menu-item-label {
+  font-weight: var(--fp-font-weight-semibold);
+}
+
+// Inputs marked invalid (`aria-invalid="true"`, see FieldError) get a red border,
+// so the error is not only announced but also visible next to the field.
+.p-inputtext[aria-invalid='true'],
+.p-select[aria-invalid='true'] {
+  border-color: var(--fp-color-danger);
+}

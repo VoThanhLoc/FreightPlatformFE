@@ -1,0 +1,324 @@
+import { HttpTestingController } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { Title } from '@angular/platform-browser';
+import {
+  provideRouter,
+  Router,
+  withComponentInputBinding,
+} from '@angular/router';
+import { RouterTestingHarness } from '@angular/router/testing';
+import {
+  provideAuthTesting,
+  respondTo,
+  respondToLogout,
+  respondWithOrganizations,
+  signInForTest,
+} from '@freight-platform/auth/testing';
+import {
+  anOrganization,
+  aUser,
+  someTokens,
+} from '@freight-platform/models/testing';
+import { AuthSession, SessionHint } from '@freight-platform/auth';
+import { provideAppTitle } from '@freight-platform/ui';
+import { appRoutes } from './app.routes';
+import { PORTAL_NAVIGATION } from './layout/navigation';
+
+const APP_TITLE = 'FreightPlatform Portal';
+const navItems = PORTAL_NAVIGATION.flatMap((section) => section.items);
+const acme = anOrganization({
+  id: 'org-acme',
+  organizationName: 'Acme Logistics',
+});
+const globex = anOrganization({
+  id: 'org-globex',
+  organizationName: 'Globex Freight',
+});
+
+describe('Portal routing', () => {
+  let harness: RouterTestingHarness;
+  let router: Router;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter(appRoutes, withComponentInputBinding()),
+        provideAppTitle(APP_TITLE),
+        provideAuthTesting(),
+      ],
+    });
+    harness = await RouterTestingHarness.create();
+    router = TestBed.inject(Router);
+  });
+
+  afterEach(() => TestBed.inject(HttpTestingController).verify());
+
+  const page = () => harness.routeNativeElement as HTMLElement;
+  const text = (selector: string) =>
+    page().querySelector(selector)?.textContent?.trim();
+
+  /** Signs in and loads the shell, answering the memberships request. */
+  async function signInAndOpen(url: string, organizations = [acme]) {
+    await signInForTest(aUser());
+    const navigation = harness.navigateByUrl(url);
+    await respondWithOrganizations(organizations);
+    await navigation;
+    await harness.fixture.whenStable();
+  }
+
+  describe('signed out', () => {
+    it('sends protected pages to the login page with a return URL', async () => {
+      await harness.navigateByUrl('/vehicles');
+
+      expect(router.url).toBe('/login?returnUrl=%2Fvehicles');
+      expect(page().querySelector('fp-ui-login-panel')).not.toBeNull();
+      expect(TestBed.inject(Title).getTitle()).toBe(`Sign in | ${APP_TITLE}`);
+    });
+
+    it('protects unknown URLs too', async () => {
+      await harness.navigateByUrl('/does/not/exist');
+
+      expect(router.url).toMatch(/^\/login\?returnUrl=/);
+    });
+
+    it('signs in from the login page and returns to the requested page', async () => {
+      await harness.navigateByUrl('/login?returnUrl=%2Fshipments');
+      const el = page();
+      const type = (id: string, value: string) => {
+        const input = el.querySelector<HTMLInputElement>(
+          `#${id}`,
+        ) as HTMLInputElement;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+      };
+      type('fp-login-identifier', 'dispatcher@example.test');
+      type('fp-login-password', 'Correct-horse-42');
+      el.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+
+      await respondTo('/api/auth/login', someTokens(aUser()));
+      await respondWithOrganizations([acme]);
+      await harness.fixture.whenStable();
+
+      expect(router.url).toBe('/shipments');
+      expect(text('main h1')).toBe('Shipments');
+    });
+
+    it('shows a failed sign-in without leaving the login page', async () => {
+      await harness.navigateByUrl('/login');
+      const el = page();
+      for (const [id, value] of [
+        ['fp-login-identifier', 'x@example.test'],
+        ['fp-login-password', 'wrong-pass-1'],
+      ]) {
+        const input = el.querySelector<HTMLInputElement>(
+          `#${id}`,
+        ) as HTMLInputElement;
+        input.value = value;
+        input.dispatchEvent(new Event('input'));
+      }
+      el.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+      await respondTo(
+        '/api/auth/login',
+        { status: 401, errorCode: 'Auth.InvalidCredentials' },
+        { status: 401, statusText: 'Unauthorized' },
+      );
+      await new Promise((resolve) => setTimeout(resolve));
+      await harness.fixture.whenStable();
+
+      expect(router.url).toBe('/login');
+      expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+        'incorrect',
+      );
+    });
+
+    it('explains that an expired session must sign in again', async () => {
+      await harness.navigateByUrl('/login?reason=session-expired');
+
+      expect(page().querySelector('[role="status"]')?.textContent).toContain(
+        'Your session has ended',
+      );
+    });
+
+    describe('when the session could not be checked', () => {
+      beforeEach(async () => {
+        TestBed.inject(SessionHint).set();
+        const restored = TestBed.inject(AuthSession).restore();
+        await respondTo('/api/auth/refresh-token', null, {
+          status: 503,
+          statusText: 'Service Unavailable',
+        });
+        expect(await restored).toBe('unavailable');
+      });
+
+      it('sends protected pages to the login page with a retry instead of treating the user as signed out', async () => {
+        await harness.navigateByUrl('/vehicles');
+
+        expect(router.url).toBe(
+          '/login?reason=unavailable&returnUrl=%2Fvehicles',
+        );
+        expect(text('[role="status"]')).toContain(
+          "couldn't check your session",
+        );
+        expect(text('.supplement button')).toBe('Try again');
+      });
+
+      it('restores the session with "Try again" once the service answers', async () => {
+        await harness.navigateByUrl('/vehicles');
+        // Retry after the 5-second cool-down that followed the failure.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 10_000);
+        page().querySelector<HTMLButtonElement>('.supplement button')?.click();
+        vi.useRealTimers();
+
+        await respondTo('/api/auth/refresh-token', someTokens(aUser()));
+        await respondWithOrganizations([acme]);
+        await harness.fixture.whenStable();
+
+        expect(router.url).toBe('/vehicles');
+        expect(text('main h1')).toBe('Vehicles');
+      });
+    });
+
+    it('offers to sign out again when the sign-out was not confirmed', async () => {
+      await harness.navigateByUrl('/login?reason=sign-out-incomplete');
+
+      expect(text('[role="status"]')).toContain("didn't confirm the sign-out");
+      page().querySelector<HTMLButtonElement>('.supplement button')?.click();
+      await respondToLogout();
+      await harness.fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve));
+      await harness.fixture.whenStable();
+
+      expect(router.url).toBe('/login');
+      expect(page().querySelector('.supplement button')).toBeNull();
+    });
+  });
+
+  describe('signed in', () => {
+    it('provides the expected navigation entries', () => {
+      expect(navItems.map((item) => item.label)).toEqual([
+        'Dashboard',
+        'Organizations',
+        'Vehicles',
+        'Drivers',
+        'Shipments',
+        'Quotations',
+        'Contracts',
+        'Tracking',
+      ]);
+    });
+
+    it('redirects the root URL to the dashboard', async () => {
+      await signInAndOpen('/');
+
+      expect(router.url).toBe('/dashboard');
+      expect(text('main h1')).toBe('Dashboard');
+    });
+
+    it.each(navItems)(
+      'lazy-loads the $label page at $route',
+      async ({ label, route }) => {
+        await signInAndOpen(route);
+
+        expect(text('main h1')).toBe(label);
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(label);
+        expect(text('aside a.active')).toBe(label);
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `${label} | ${APP_TITLE}`,
+        );
+      },
+    );
+
+    it('renders every navigation entry inside the application shell', async () => {
+      await signInAndOpen('/dashboard');
+
+      const links = Array.from(page().querySelectorAll('aside a.item'));
+      expect(links.map((link) => link.getAttribute('href'))).toEqual(
+        navItems.map((item) => item.route),
+      );
+    });
+
+    it('sends the login page back into the application', async () => {
+      await signInAndOpen('/login');
+
+      expect(router.url).toBe('/dashboard');
+    });
+
+    it('shows the account and active organization in the header', async () => {
+      await signInAndOpen('/dashboard', [acme, globex]);
+
+      expect(text('fp-ui-account-menu .account-name')).toBe(aUser().fullName);
+      expect(text('fp-ui-account-menu .account-organization')).toBe(
+        'Acme Logistics',
+      );
+    });
+
+    it('switches the active organization from the account menu', async () => {
+      await signInAndOpen('/dashboard', [acme, globex]);
+      page()
+        .querySelector<HTMLButtonElement>('fp-ui-account-menu button.account')
+        ?.click();
+      await harness.fixture.whenStable();
+
+      const item = Array.from(
+        document.querySelectorAll<HTMLElement>('.p-menu .p-menu-item'),
+      ).find((element) => element.textContent?.trim() === 'Globex Freight');
+      item?.querySelector<HTMLElement>('a, .p-menu-item-link')?.click();
+      await harness.fixture.whenStable();
+
+      expect(text('fp-ui-account-menu .account-organization')).toBe(
+        'Globex Freight',
+      );
+      document.querySelectorAll('.p-menu').forEach((menu) => menu.remove());
+    });
+
+    it('signs out from the account menu and returns to the login page', async () => {
+      await signInAndOpen('/dashboard');
+      page()
+        .querySelector<HTMLButtonElement>('fp-ui-account-menu button.account')
+        ?.click();
+      await harness.fixture.whenStable();
+
+      const item = Array.from(
+        document.querySelectorAll<HTMLElement>('.p-menu .p-menu-item'),
+      ).find((element) => element.textContent?.trim() === 'Sign out');
+      item?.querySelector<HTMLElement>('a, .p-menu-item-link')?.click();
+      await respondToLogout();
+      await harness.fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve));
+
+      expect(router.url).toBe('/login');
+      document.querySelectorAll('.p-menu').forEach((menu) => menu.remove());
+    });
+
+    it('shows the Not Found page inside the shell for unknown URLs', async () => {
+      await signInAndOpen('/does/not/exist');
+
+      expect(page().querySelector('main fp-ui-not-found-page')).not.toBeNull();
+      expect(text('main h2')).toBe('Page not found');
+      expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
+        'Page not found',
+      );
+      expect(TestBed.inject(Title).getTitle()).toBe(
+        `Page not found | ${APP_TITLE}`,
+      );
+    });
+
+    it('shows the Access Denied page', async () => {
+      await signInAndOpen('/access-denied');
+
+      expect(
+        page().querySelector('main fp-ui-access-denied-page'),
+      ).not.toBeNull();
+      expect(text('main h2')).toBe('Access denied');
+    });
+
+    it('explains when an organization is required', async () => {
+      await signInAndOpen('/access-denied?reason=organization-required', []);
+
+      expect(text('main h2')).toBe('Organization required');
+    });
+  });
+});
