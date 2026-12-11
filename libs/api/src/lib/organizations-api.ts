@@ -233,6 +233,15 @@ export class OrganizationsApi {
     );
   }
 
+  /*
+   * Invitation tokens (decision B2, implemented in M4, not M1): the shareable
+   * link carries the token in the URL fragment (`#…`), never the query string,
+   * so it is never sent in a request URL. The page reads it, removes it from
+   * the address bar at once (history.replaceState), and keeps it in component
+   * memory only: never in localStorage, sessionStorage, logs or router state.
+   * It reaches the API only in these request bodies.
+   */
+
   /** `POST /api/organization-invitations/accept`: the token travels in the body only. */
   acceptInvitation(token: string): Observable<InvitationAccepted> {
     return this.http.post<InvitationAccepted>(
