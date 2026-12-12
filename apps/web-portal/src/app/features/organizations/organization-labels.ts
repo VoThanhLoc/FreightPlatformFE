@@ -32,6 +32,26 @@ export const ORGANIZATION_ROLE_LABELS: Readonly<Record<string, string>> = {
   MEMBER: 'Thành viên',
 };
 
+/**
+ * What each organization permission lets the member do (the backend's
+ * `OrganizationPermissions`), in the order shown on the profile.
+ */
+export const ORGANIZATION_PERMISSION_LABELS: Readonly<Record<string, string>> =
+  {
+    'ORGANIZATIONS.ORGANIZATION.READ': 'Xem thông tin tổ chức',
+    'ORGANIZATIONS.ORGANIZATION.UPDATE': 'Cập nhật thông tin tổ chức',
+    'ORGANIZATIONS.MEMBER.READ': 'Xem thành viên',
+    'ORGANIZATIONS.MEMBER.MANAGE': 'Quản lý thành viên',
+    'ORGANIZATIONS.ROLE.ASSIGN': 'Phân vai trò cho thành viên',
+    'ORGANIZATIONS.OWNERSHIP.TRANSFER': 'Chuyển giao quyền sở hữu',
+    'ORGANIZATIONS.INVITATION.READ': 'Xem lời mời',
+    'ORGANIZATIONS.INVITATION.MANAGE': 'Gửi và thu hồi lời mời',
+    'ORGANIZATIONS.DOCUMENT.READ': 'Xem tài liệu',
+    'ORGANIZATIONS.DOCUMENT.MANAGE': 'Quản lý tài liệu',
+    'ORGANIZATIONS.ADDRESS.READ': 'Xem địa chỉ',
+    'ORGANIZATIONS.ADDRESS.MANAGE': 'Quản lý địa chỉ',
+  };
+
 /** A code the API added later is shown as-is rather than hidden. */
 export function labelOf(
   labels: Readonly<Record<string, string>>,

@@ -27,6 +27,8 @@ export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
  * - answers `GET /api/organizations` for the user the access token was
  *   issued to (`organizationsByUser`, else `organizations`), applying the
  *   `type` filter and `page`/`pageSize` paging like the API;
+ * - answers `GET /api/organizations/{id}` with the organization and the
+ *   caller's membership, or 404 `Organization.NotFound` for a non-member;
  * - creates organizations (`POST /api/organizations`) with the API's code,
  *   name and type checks and its unique code (409
  *   `Organization.CodeAlreadyExists`); the creator becomes OWNER and the new
@@ -62,6 +64,10 @@ export class FakeApi {
    * or a failure after the commit).
    */
   readonly createdButFailed: number[] = [];
+  /** Statuses to answer the next `GET /api/organizations/{id}` requests with, one each. */
+  readonly profileFailures: number[] = [];
+  /** Id of each `GET /api/organizations/{id}` received, in order. */
+  readonly profileRequests: string[] = [];
   /** Body of each `POST /api/organizations` received, in order. */
   readonly createBodies: Record<string, unknown>[] = [];
   /** Organizations created through the API, with their creator. */
@@ -150,12 +156,7 @@ export class FakeApi {
         return problem(route, failure);
       }
       const owner = this.ownerOf(request.headers()['authorization']);
-      const all = [
-        ...((owner && this.organizationsByUser[owner]) || this.organizations),
-        ...this.created
-          .filter((entry) => entry.owner === owner)
-          .map((entry) => entry.organization),
-      ];
+      const all = owner ? this.organizationsOf(owner) : this.organizations;
       // Like ListMyOrganizationsHandler: an optional type filter (trimmed,
       // case-insensitive, 400 Organization.TypeInvalid when unknown), then
       // PageRequest (page 1..100000, page size 1..100, default 20), sorted by
@@ -192,7 +193,44 @@ export class FakeApi {
         ),
       });
     }
+    const profile = /^\/api\/organizations\/([^/]+)$/.exec(path);
+    if (profile && request.method() === 'GET') {
+      return this.getOrganization(route, decodeURIComponent(profile[1]));
+    }
     return problem(route, 404);
+  }
+
+  /**
+   * Like GetOrganizationHandler: the profile with the caller's membership, or
+   * 404 `Organization.NotFound` for anyone who is not an active member.
+   */
+  private getOrganization(route: Route, organizationId: string) {
+    const request = route.request();
+    this.profileRequests.push(organizationId);
+    const failure = this.profileFailures.shift();
+    if (failure) {
+      return problem(route, failure);
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const organization = this.organizationsOf(owner).find(
+      (o) => o.id === organizationId,
+    );
+    return organization
+      ? route.fulfill({ json: organization })
+      : problem(route, 404, 'Organization.NotFound');
+  }
+
+  /** The organizations `owner` is an active member of. */
+  private organizationsOf(owner: string): readonly Organization[] {
+    return [
+      ...(this.organizationsByUser[owner] ?? this.organizations),
+      ...this.created
+        .filter((entry) => entry.owner === owner)
+        .map((entry) => entry.organization),
+    ];
   }
 
   /** Like CreateOrganizationHandler, for the checks the E2E tests exercise. */

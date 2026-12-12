@@ -310,13 +310,62 @@ describe('Portal routing', () => {
         expect(text('aside a.active')).toBe('Organizations');
       });
 
-      it('shows a placeholder for an organization profile until step 3', async () => {
+      it('lazy-loads the profile, naming the organization in the breadcrumb', async () => {
         await signInAndOpen('/organizations/org-acme');
-
-        expect(text('main h1')).toBe('Hồ sơ tổ chức');
+        // The static text until the organization is loaded.
         expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
           'Hồ sơ tổ chức',
         );
+
+        const backend = TestBed.inject(HttpTestingController);
+        let request;
+        for (let tick = 0; tick < 50 && !request; tick++) {
+          [request] = backend.match('/api/organizations/org-acme');
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        request?.flush(acme);
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+        harness.detectChanges();
+
+        expect(text('main h1')).toBe('Acme Logistics');
+        expect(
+          Array.from(
+            page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+          ).map((item) => item.textContent?.trim()),
+        ).toEqual(['Tổ chức', 'Acme Logistics']);
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          'Hồ sơ tổ chức | FreightPlatform Portal',
+        );
+        expect(text('aside a.active')).toBe('Organizations');
+      });
+
+      it('drops the organization name from the breadcrumb when the user changes', async () => {
+        await signInAndOpen('/organizations/org-acme');
+        const backend = TestBed.inject(HttpTestingController);
+        let request;
+        for (let tick = 0; tick < 50 && !request; tick++) {
+          [request] = backend.match('/api/organizations/org-acme');
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        request?.flush(acme);
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+        harness.detectChanges();
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
+          'Acme Logistics',
+        );
+
+        const signedOut = TestBed.inject(AuthSession).signOut({
+          navigate: false,
+        });
+        await new Promise((resolve) => setTimeout(resolve));
+        harness.detectChanges();
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
+          'Hồ sơ tổ chức',
+        );
+        await respondToLogout();
+        await signedOut;
       });
     });
 

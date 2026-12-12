@@ -1,0 +1,112 @@
+<fp-ui-page-container [heading]="heading()">
+  @if (view(); as view) {
+  <div pageActions class="badges">
+    @if (view.isActive) {
+    <span class="active-marker">Đang làm việc</span>
+    }
+    <fp-ui-status-tag [status]="view.status" [label]="view.statusLabel" />
+  </div>
+  } @switch (state().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải hồ sơ tổ chức…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không tìm thấy tổ chức"
+    message="Tổ chức không tồn tại hoặc bạn không có quyền truy cập."
+  >
+    <a pButton routerLink="/organizations" [outlined]="true">
+      <span pButtonLabel>Về danh sách tổ chức</span>
+    </a>
+  </fp-ui-empty-state>
+  } @case ('failed') { @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được hồ sơ tổ chức"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+    <a pButton routerLink="/organizations" [text]="true">
+      <span pButtonLabel>Về danh sách tổ chức</span>
+    </a>
+  </fp-ui-error-state>
+  } } @case ('loaded') { @if (view(); as view) { @if (view.statusNotice; as
+  notice) {
+  <p class="notice" [attr.data-status]="view.status">
+    <i class="pi pi-info-circle" aria-hidden="true"></i>{{ notice }}
+  </p>
+  }
+
+  <div class="sections">
+    <section class="card" aria-labelledby="fp-profile-general">
+      <h2 id="fp-profile-general">Thông tin chung</h2>
+      <dl class="fields">
+        @for (field of view.general; track field.label) {
+        <div class="field">
+          <dt>{{ field.label }}</dt>
+          <dd>
+            @if (field.value) { @if (field.code) {
+            <code>{{ field.value }}</code>
+            } @else { {{ field.value }} } } @else {
+            <span class="empty">{{ view.empty }}</span>
+            }
+          </dd>
+        </div>
+        }
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="fp-profile-contact">
+      <h2 id="fp-profile-contact">Liên hệ</h2>
+      <dl class="fields">
+        @for (field of view.contact; track field.label) {
+        <div class="field">
+          <dt>{{ field.label }}</dt>
+          <dd>
+            @if (field.value) {
+            <a [href]="field.href">{{ field.value }}</a>
+            } @else {
+            <span class="empty">{{ view.empty }}</span>
+            }
+          </dd>
+        </div>
+        }
+      </dl>
+    </section>
+
+    <section class="card membership" aria-labelledby="fp-profile-membership">
+      <h2 id="fp-profile-membership">Tư cách thành viên của bạn</h2>
+      <dl class="fields">
+        <div class="field">
+          <dt>Vai trò</dt>
+          <dd class="roles">
+            @for (role of view.roles; track role) {
+            <span class="role">{{ role }}</span>
+            } @empty {
+            <span class="empty">Không có vai trò</span>
+            }
+          </dd>
+        </div>
+        <div class="field">
+          <dt>Bạn có thể</dt>
+          <dd>
+            @if (view.permissions.length) {
+            <ul class="permissions">
+              @for (item of view.permissions; track item.permission) {
+              <li [attr.data-permission]="item.permission">
+                <i class="pi pi-check" aria-hidden="true"></i>{{ item.label }}
+              </li>
+              }
+            </ul>
+            } @else {
+            <span class="empty">Không có quyền nào trong tổ chức này</span>
+            }
+          </dd>
+        </div>
+      </dl>
+    </section>
+  </div>
+  } } }
+</fp-ui-page-container>

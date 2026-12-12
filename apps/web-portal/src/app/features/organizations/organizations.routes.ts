@@ -1,5 +1,4 @@
 import { Routes } from '@angular/router';
-import { FeaturePlaceholderPage } from '@freight-platform/ui';
 
 const label = 'Tổ chức';
 
@@ -26,13 +25,15 @@ export default [
             (m) => m.OrganizationCreatePage,
           ),
       },
-      // A placeholder until M2 step 3 (profile), so the list's links and a
-      // created organization lead somewhere honest instead of "Page not found".
       {
         path: ':organizationId',
         title: 'Hồ sơ tổ chức',
-        data: { breadcrumb: 'Hồ sơ tổ chức', heading: 'Hồ sơ tổ chức' },
-        component: FeaturePlaceholderPage,
+        // Fallback text: the page shows the organization's name once loaded.
+        data: { breadcrumb: 'Hồ sơ tổ chức' },
+        loadComponent: () =>
+          import('./organization-profile-page').then(
+            (m) => m.OrganizationProfilePage,
+          ),
       },
     ],
   },

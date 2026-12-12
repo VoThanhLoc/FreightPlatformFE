@@ -81,9 +81,7 @@ test.describe('create organization', () => {
     await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
 
     await expect(page).toHaveURL(/\/organizations\/0193a8c0-[0-9a-f-]+$/);
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-      'Hồ sơ tổ chức',
-    );
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('New Co');
     expect(api.createBodies).toEqual([
       {
         organizationCode: 'NEW-CO',
@@ -165,9 +163,7 @@ test.describe('create organization', () => {
       0,
     );
     await page.getByRole('button', { name: 'Tạo tổ chức' }).click();
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-      'Hồ sơ tổ chức',
-    );
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('New Co');
   });
 
   test('never resends a create whose outcome is unknown, and leads to the list', async ({
@@ -240,9 +236,7 @@ test.describe('create organization', () => {
     ).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Thử lại' }).click();
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-      'Hồ sơ tổ chức',
-    );
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('New Co');
     expect(api.createBodies).toHaveLength(2);
   });
 

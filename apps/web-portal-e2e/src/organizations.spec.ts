@@ -68,7 +68,7 @@ test.describe('organization list', () => {
 
     await expect(page).toHaveURL(new RegExp(`/organizations/${globex.id}$`));
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-      'Hồ sơ tổ chức',
+      'Globex Freight',
     );
     // Opening another organization does not change the active one (B1).
     await expect(page.locator('.account-organization')).toHaveText(

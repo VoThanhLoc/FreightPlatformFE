@@ -1,0 +1,149 @@
+:host {
+  display: block;
+}
+
+.badges {
+  display: flex;
+  gap: var(--fp-space-2);
+  align-items: center;
+}
+
+.active-marker {
+  padding: 0 var(--fp-space-2);
+  color: var(--fp-color-primary);
+  font-size: var(--fp-font-size-xs);
+  font-weight: var(--fp-font-weight-semibold);
+  background: var(--fp-color-primary-soft);
+  border-radius: var(--fp-radius-sm);
+}
+
+.notice {
+  display: flex;
+  gap: var(--fp-space-3);
+  align-items: flex-start;
+  margin: 0 0 var(--fp-space-4);
+  padding: var(--fp-space-3) var(--fp-space-4);
+  background: var(--fp-color-bg);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  &[data-status='SUSPENDED'] {
+    background: var(--p-amber-50, #fffbeb);
+    border-color: var(--p-amber-300, #fcd34d);
+  }
+
+  .pi {
+    margin-top: 0.2rem;
+  }
+}
+
+.sections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fp-space-4);
+}
+
+.card {
+  min-width: 0;
+  padding: var(--fp-space-5) var(--fp-space-6);
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  h2 {
+    margin: 0 0 var(--fp-space-4);
+    font-size: var(--fp-font-size-base);
+    font-weight: var(--fp-font-weight-semibold);
+  }
+}
+
+.membership {
+  grid-column: 1 / -1;
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-3);
+  margin: 0;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr);
+  gap: var(--fp-space-3);
+
+  dt {
+    color: var(--fp-color-text-muted);
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  a {
+    color: var(--fp-color-primary);
+  }
+}
+
+.empty {
+  color: var(--fp-color-text-muted);
+  font-style: italic;
+}
+
+.roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2);
+}
+
+.role {
+  padding: 0 var(--fp-space-2);
+  font-weight: var(--fp-font-weight-semibold);
+  background: var(--fp-color-bg);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-sm);
+}
+
+.permissions {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: var(--fp-space-1) var(--fp-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  li {
+    display: flex;
+    gap: var(--fp-space-2);
+    align-items: baseline;
+  }
+
+  .pi {
+    color: var(--p-green-600, #16a34a);
+    font-size: var(--fp-font-size-xs);
+  }
+}
+
+.trace {
+  margin: 0;
+  color: var(--fp-color-text-muted);
+  font-size: var(--fp-font-size-sm);
+}
+
+// Phones and narrow tablets: one column, labels above values.
+@media (max-width: 48rem) {
+  .sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card {
+    padding: var(--fp-space-4);
+  }
+
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--fp-space-1);
+  }
+}
