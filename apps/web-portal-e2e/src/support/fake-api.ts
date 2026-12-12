@@ -1,5 +1,9 @@
 import type { Page, Route } from '@playwright/test';
-import type { Organization, UserAccount } from '@freight-platform/models';
+import {
+  OrganizationTypes,
+  type Organization,
+  type UserAccount,
+} from '@freight-platform/models';
 import { aPage, someTokens } from '@freight-platform/models/testing';
 
 /** The Development cookie of FreightPlatformBE (`appsettings.Development.json`). */
@@ -16,8 +20,9 @@ export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
  *   each refresh; responses never contain it;
  * - signs in the account of the login `identifier` (the constructor's `user`
  *   unless `accounts` names another), replacing the browser's session;
- * - answers the memberships request for the user the access token was issued
- *   to (`organizationsByUser`, else `organizations`).
+ * - answers `GET /api/organizations` for the user the access token was
+ *   issued to (`organizationsByUser`, else `organizations`), applying the
+ *   `type` filter and `page`/`pageSize` paging like the API;
  * It records what the application sent and the tokens it issued.
  */
 export class FakeApi {
@@ -33,6 +38,15 @@ export class FakeApi {
   revokeSession = false;
   /** Answer refresh-token with this status (e.g. 503) instead of handling it. */
   refreshFailure: number | null = null;
+  /**
+   * Statuses to answer the next organization list page requests with, one
+   * each. The header's memberships request (`pageSize=100`, sent by
+   * `OrganizationContext`) is never failed by this, so tests do not depend on
+   * which of the two is sent first.
+   */
+  readonly listFailures: number[] = [];
+  /** Query string of each `GET /api/organizations` answered, in order. */
+  readonly organizationListQueries: string[] = [];
   private currentRefreshToken: string | null = null;
   private issued = 0;
   /** The account of the browser's session (the cookie). */
@@ -104,10 +118,48 @@ export class FakeApi {
       if (this.revokeSession) {
         return route.fulfill({ status: 401 });
       }
+      const url = new URL(request.url());
+      const isMemberships = url.searchParams.get('pageSize') === '100';
+      const failure = isMemberships ? undefined : this.listFailures.shift();
+      if (failure) {
+        return problem(route, failure);
+      }
       const owner = this.ownerOf(request.headers()['authorization']);
+      const all =
+        (owner && this.organizationsByUser[owner]) || this.organizations;
+      // Like ListMyOrganizationsHandler: an optional type filter (trimmed,
+      // case-insensitive, 400 Organization.TypeInvalid when unknown), then
+      // PageRequest (page 1..100000, page size 1..100, default 20), sorted by
+      // name then id (OrganizationReadStore).
+      const type = url.searchParams.get('type')?.trim().toUpperCase() || null;
+      if (type && !(OrganizationTypes as readonly string[]).includes(type)) {
+        return problem(route, 400, 'Organization.TypeInvalid');
+      }
+      const page = Number(url.searchParams.get('page') ?? 1);
+      const pageSize = Number(url.searchParams.get('pageSize') ?? 20);
+      if (
+        !(Number.isInteger(page) && page >= 1 && page <= 100_000) ||
+        !(Number.isInteger(pageSize) && pageSize >= 1 && pageSize <= 100)
+      ) {
+        return problem(route, 400, 'Paging.Invalid');
+      }
+      const matching = (
+        type ? all.filter((o) => o.organizationType === type) : all
+      )
+        .slice()
+        .sort(
+          (a, b) =>
+            a.organizationName.localeCompare(b.organizationName, undefined, {
+              sensitivity: 'base',
+            }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        );
+      this.organizationListQueries.push(url.search);
       return route.fulfill({
         json: aPage(
-          (owner && this.organizationsByUser[owner]) || this.organizations,
+          matching.slice((page - 1) * pageSize, page * pageSize),
+          page,
+          pageSize,
+          matching.length,
         ),
       });
     }

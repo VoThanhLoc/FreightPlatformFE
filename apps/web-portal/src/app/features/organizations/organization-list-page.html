@@ -1,0 +1,170 @@
+<fp-ui-page-container
+  heading="Tổ chức"
+  description="Các tổ chức bạn đang là thành viên."
+>
+  <a pButton pageActions routerLink="new" class="create">
+    <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>Tạo tổ chức</span>
+  </a>
+
+  @if (showFilter()) {
+  <div class="toolbar">
+    <label class="filter" for="fpp-organization-type">
+      <span>Loại tổ chức</span>
+      <select
+        id="fpp-organization-type"
+        class="p-inputtext"
+        [value]="query().type ?? ''"
+        (change)="changeType($event)"
+      >
+        <option value="" [selected]="!query().type">Tất cả</option>
+        @for (option of typeOptions; track option.value) {
+        <option
+          [value]="option.value"
+          [selected]="option.value === query().type"
+        >
+          {{ option.label }}
+        </option>
+        }
+      </select>
+    </label>
+    @if (result(); as result) { @if (result.totalCount > 0) {
+    <p class="summary" aria-live="polite">{{ result.totalCount }} tổ chức</p>
+    } }
+  </div>
+  } @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được danh sách tổ chức"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } @else if (result(); as result) {
+  <div class="results" [attr.aria-busy]="busy() ? 'true' : null">
+    @if (pastLastPage()) {
+    <fp-ui-empty-state
+      icon="pi pi-search"
+      heading="Trang này không có tổ chức nào"
+      message="Danh sách có thể đã thay đổi."
+    >
+      <button pButton type="button" [outlined]="true" (click)="goToPage(1)">
+        <span pButtonLabel>Về trang đầu</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else if (rows().length === 0) { @if (query().type) {
+    <fp-ui-empty-state
+      icon="pi pi-filter-slash"
+      heading="Không có tổ chức thuộc loại này"
+      message="Bạn không là thành viên của tổ chức nào thuộc loại đã chọn."
+    >
+      <button pButton type="button" [outlined]="true" (click)="clearFilter()">
+        <span pButtonLabel>Xem tất cả</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else {
+    <fp-ui-empty-state
+      icon="pi pi-building"
+      heading="Bạn chưa thuộc tổ chức nào"
+      message="Tạo tổ chức mới, hoặc nhận lời mời tham gia từ một tổ chức."
+    >
+      <a pButton routerLink="new">
+        <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Tạo tổ chức</span>
+      </a>
+    </fp-ui-empty-state>
+    } } @else {
+    <table class="organizations">
+      <caption class="visually-hidden">
+        Danh sách tổ chức
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col">Tổ chức</th>
+          <th scope="col">Loại</th>
+          <th scope="col">Vai trò của bạn</th>
+          <th scope="col">Trạng thái</th>
+          <th scope="col"><span class="visually-hidden">Thao tác</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (row of rows(); track row.organization.id) {
+        <tr [attr.data-organization-id]="row.organization.id">
+          <td class="name" data-label="Tổ chức">
+            <span class="organization-name">
+              {{ row.organization.organizationName }}
+            </span>
+            @if (row.isActive) {
+            <span class="active-marker">Đang làm việc</span>
+            }
+            <code class="organization-code"
+              >{{ row.organization.organizationCode }}</code
+            >
+          </td>
+          <td data-label="Loại">{{ row.typeLabel }}</td>
+          <td data-label="Vai trò của bạn">
+            {{ row.roleLabels.join(', ') || '—' }}
+          </td>
+          <td class="status" data-label="Trạng thái">
+            <fp-ui-status-tag
+              [status]="row.organization.status"
+              [label]="row.statusLabel"
+            />
+          </td>
+          <td class="actions">
+            @if (row.canView) {
+            <a
+              pButton
+              [text]="true"
+              [routerLink]="[row.organization.id]"
+              [attr.aria-label]="
+                        'Xem ' + row.organization.organizationName
+                      "
+            >
+              <span pButtonLabel>Xem</span>
+              <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+            </a>
+            }
+          </td>
+        </tr>
+        }
+      </tbody>
+    </table>
+
+    @if (result.totalPages > 1) {
+    <nav class="pager" aria-label="Phân trang">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="busy() || result.page <= 1 ? 'true' : null"
+        (click)="result.page > 1 && goToPage(result.page - 1)"
+      >
+        <i class="pi pi-angle-left" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Trang trước</span>
+      </button>
+      <span class="page-info" aria-current="page">
+        Trang {{ result.page }} / {{ result.totalPages }}
+      </span>
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="
+        busy() || result.page >= result.totalPages ? 'true' : null
+      "
+        (click)="result.page < result.totalPages && goToPage(result.page + 1)"
+      >
+        <span pButtonLabel>Trang sau</span>
+        <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+      </button>
+    </nav>
+    } }
+  </div>
+  } @else if (state().kind === 'loading') {
+  <fp-ui-loading-state message="Đang tải danh sách tổ chức…" />
+  }
+</fp-ui-page-container>

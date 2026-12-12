@@ -1,3 +1,4 @@
+import { HttpRequest } from '@angular/common/http';
 import { HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Title } from '@angular/platform-browser';
@@ -15,6 +16,7 @@ import {
   signInForTest,
 } from '@freight-platform/auth/testing';
 import {
+  aPage,
   anOrganization,
   aUser,
   someTokens,
@@ -26,6 +28,10 @@ import { PORTAL_NAVIGATION } from './layout/navigation';
 
 const APP_TITLE = 'FreightPlatform Portal';
 const navItems = PORTAL_NAVIGATION.flatMap((section) => section.items);
+// Pages that are still placeholders (Organizations has its own tests below).
+const placeholderItems = navItems.filter(
+  (item) => item.route !== '/organizations',
+);
 const acme = anOrganization({
   id: 'org-acme',
   organizationName: 'Acme Logistics',
@@ -217,7 +223,7 @@ describe('Portal routing', () => {
       expect(text('main h1')).toBe('Dashboard');
     });
 
-    it.each(navItems)(
+    it.each(placeholderItems)(
       'lazy-loads the $label page at $route',
       async ({ label, route }) => {
         await signInAndOpen(route);
@@ -230,6 +236,83 @@ describe('Portal routing', () => {
         );
       },
     );
+
+    describe('organizations', () => {
+      /**
+       * Answers the list page's own request (`?page=1&pageSize=20`) and fails
+       * if the page sent it more than once, then or right after the answer.
+       * (`match` removes every request it finds, so a duplicate would
+       * otherwise vanish unanswered, unseen by `verify()`.)
+       */
+      async function respondToList(organizations = [acme, globex]) {
+        const backend = TestBed.inject(HttpTestingController);
+        const isList = (r: HttpRequest<unknown>) =>
+          r.url === '/api/organizations' && r.params.get('pageSize') === '20';
+        for (let tick = 0; tick < 50; tick++) {
+          const [request, ...duplicates] = backend.match(isList);
+          if (request) {
+            expect(duplicates).toHaveLength(0);
+            request.flush(aPage(organizations, 1, 20));
+            await harness.fixture.whenStable();
+            await new Promise((resolve) => setTimeout(resolve));
+            expect(backend.match(isList)).toHaveLength(0);
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        throw new Error('The organization list was not requested.');
+      }
+
+      it('lazy-loads the organization list at /organizations', async () => {
+        await signInAndOpen('/organizations', [acme, globex]);
+        await respondToList();
+
+        expect(text('main h1')).toBe('Tổ chức');
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe('Tổ chức');
+        expect(text('aside a.active')).toBe('Organizations');
+        expect(TestBed.inject(Title).getTitle()).toBe(`Tổ chức | ${APP_TITLE}`);
+        expect(
+          page().querySelectorAll('table.organizations tbody tr'),
+        ).toHaveLength(2);
+      });
+
+      it('keeps the active organization when the list is opened (B1)', async () => {
+        await signInAndOpen('/organizations', [acme, globex]);
+        await respondToList([globex, acme]);
+
+        expect(text('fp-ui-account-menu .account-organization')).toBe(
+          'Acme Logistics',
+        );
+        expect(text('tr[data-organization-id="org-acme"] .active-marker')).toBe(
+          'Đang làm việc',
+        );
+        expect(
+          page().querySelector(
+            'tr[data-organization-id="org-globex"] .active-marker',
+          ),
+        ).toBeNull();
+      });
+
+      it('nests the create placeholder under the list in the breadcrumb', async () => {
+        await signInAndOpen('/organizations/new');
+
+        const trail = Array.from(
+          page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+        ).map((item) => item.textContent?.trim());
+        expect(trail).toEqual(['Tổ chức', 'Tạo tổ chức']);
+        expect(text('main h1')).toBe('Tạo tổ chức');
+        expect(text('aside a.active')).toBe('Organizations');
+      });
+
+      it('shows a placeholder for an organization profile until step 3', async () => {
+        await signInAndOpen('/organizations/org-acme');
+
+        expect(text('main h1')).toBe('Hồ sơ tổ chức');
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
+          'Hồ sơ tổ chức',
+        );
+      });
+    });
 
     it('renders every navigation entry inside the application shell', async () => {
       await signInAndOpen('/dashboard');

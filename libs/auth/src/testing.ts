@@ -5,8 +5,9 @@ import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
+import { HttpRequest } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
-import { provideApi } from '@freight-platform/api';
+import { MAX_PAGE_SIZE, provideApi } from '@freight-platform/api';
 import { Organization, UserAccount } from '@freight-platform/models';
 import { aPage, someTokens } from '@freight-platform/models/testing';
 import { AUTH_CLOCK, AUTH_TIMING, AuthTiming } from './lib/auth-config';
@@ -105,13 +106,19 @@ export async function respondTo(
   throw new Error(`No request to ${url} was sent.`);
 }
 
-/** Answers the memberships request (`GET /api/organizations`) once it has been sent. */
+/**
+ * Answers the memberships request of `OrganizationContext` (`GET
+ * /api/organizations`, first page at the largest page size) once it has been
+ * sent. Other requests to that URL, such as a list page's, are left alone.
+ */
 export async function respondWithOrganizations(
   organizations: readonly Organization[],
 ): Promise<void> {
   const backend = TestBed.inject(HttpTestingController);
-  const isMemberships = (request: { url: string }) =>
-    request.url === '/api/organizations';
+  const isMemberships = (request: HttpRequest<unknown>) =>
+    request.url === '/api/organizations' &&
+    request.params.get('page') === '1' &&
+    request.params.get('pageSize') === String(MAX_PAGE_SIZE);
   // The request is sent once lazy routes and the layout have loaded.
   // (`match` removes what it finds from the pending requests.)
   for (let tick = 0; tick < 50; tick++) {
