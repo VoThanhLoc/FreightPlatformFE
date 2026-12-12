@@ -253,7 +253,7 @@ describe('OrganizationMemberDetailPage', () => {
       await answer(other);
 
       expect(text('h1')).toBe('Tran Thi B');
-      expect(tabs()).toEqual(['Hồ sơ', 'Thành viên']);
+      expect(tabs()).toEqual(['Hồ sơ', 'Thành viên', 'Lời mời']); // An OWNER.
       expect(backLink()?.getAttribute('href')).toBe(
         '/organizations/org-acme/members',
       );
@@ -575,7 +575,7 @@ describe('OrganizationMemberDetailPage', () => {
 
       expect(text('fp-ui-empty-state h2')).toBe('Không tìm thấy thành viên');
       expect(text('fp-ui-empty-state')).toContain('trong tổ chức này');
-      expect(tabs()).toEqual(['Hồ sơ', 'Thành viên']);
+      expect(tabs()).toEqual(['Hồ sơ', 'Thành viên', 'Lời mời']); // An OWNER.
       expect(label(memberUrl())).toBeUndefined();
       expect(buttonNamed('Thử lại')).toBeUndefined();
     });

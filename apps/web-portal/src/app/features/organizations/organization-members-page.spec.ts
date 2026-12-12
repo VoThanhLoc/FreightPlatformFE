@@ -224,7 +224,12 @@ describe('OrganizationMembersPage', () => {
         await open({ ...acme, membership: aMembership([role]) });
         await answer([owner]);
 
-        expect(tabs()).toEqual(['Hồ sơ', 'Thành viên']);
+        // Step 5.5: the invitations tab for those holding its permissions.
+        expect(tabs()).toEqual(
+          role === 'DISPATCHER'
+            ? ['Hồ sơ', 'Thành viên']
+            : ['Hồ sơ', 'Thành viên', 'Lời mời'],
+        );
         expect(el().querySelector('table')).not.toBeNull();
       },
     );

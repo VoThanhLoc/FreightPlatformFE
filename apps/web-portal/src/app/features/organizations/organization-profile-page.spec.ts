@@ -499,6 +499,11 @@ describe('OrganizationProfilePage', () => {
         expect(tabs()).toEqual([
           ['Hồ sơ', '/organizations/org-acme', 'page'],
           ['Thành viên', '/organizations/org-acme/members', null],
+          // Step 5.5: OWNER, ADMIN and MANAGER also hold the invitation
+          // permissions; a DISPATCHER does not.
+          ...(role === 'DISPATCHER'
+            ? []
+            : [['Lời mời', '/organizations/org-acme/invitations', null]]),
         ]);
       },
     );

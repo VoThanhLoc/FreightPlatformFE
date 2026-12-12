@@ -13,7 +13,8 @@ import {
 import { AccessControl } from '@freight-platform/permissions';
 
 /**
- * The sections of one organization (profile, members). A section is listed
+ * The sections of one organization (profile, members, invitations). A
+ * section is listed
  * only when this organization's own `membership` grants the permission its
  * API requires (decision B1); the API stays the authority.
  */
@@ -37,6 +38,15 @@ import { AccessControl } from '@freight-platform/permissions';
           routerLinkActive="active"
           ariaCurrentWhenActive="page"
           >Thành viên</a
+        >
+      }
+      @if (canSeeInvitations()) {
+        <a
+          class="tab"
+          [routerLink]="[...base(), 'invitations']"
+          routerLinkActive="active"
+          ariaCurrentWhenActive="page"
+          >Lời mời</a
         >
       }
     </nav>
@@ -94,5 +104,15 @@ export class OrganizationTabs {
     this.access.canFor(this.organization(), {
       organizationPermissions: [OrganizationPermissions.MemberRead],
     }),
+  );
+  /** INVITATION.READ (the list) or INVITATION.MANAGE (creating): either. */
+  protected readonly canSeeInvitations = computed(
+    () =>
+      this.access.canFor(this.organization(), {
+        organizationPermissions: [OrganizationPermissions.InvitationRead],
+      }) ||
+      this.access.canFor(this.organization(), {
+        organizationPermissions: [OrganizationPermissions.InvitationManage],
+      }),
   );
 }

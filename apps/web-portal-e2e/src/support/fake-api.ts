@@ -1,9 +1,13 @@
 import type { Page, Route } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
 import {
+  InvitationStatuses,
   OrganizationMemberStatuses,
   OrganizationRoles,
   OrganizationTypes,
+  type CreatedInvitation,
   type Organization,
+  type OrganizationInvitation,
   type OrganizationMember,
   type UserAccount,
 } from '@freight-platform/models';
@@ -39,8 +43,76 @@ const byRank = (roles: readonly string[]) =>
     (a, b) => (RANKS[b] ?? 0) - (RANKS[a] ?? 0) || (a < b ? -1 : a > b ? 1 : 0),
   );
 
+/**
+ * `ContactIdentifiers.NormalizeEmail`, written here on its own: trimmed, at
+ * most 254 characters, no whitespace, one `@`, a host with an inner dot;
+ * lower-cased. `null` when refused.
+ */
+const fakeEmail = (input: string): string | null => {
+  const value = input.trim();
+  const at = value.lastIndexOf('@');
+  const host = value.slice(at + 1);
+  return value.length <= 254 &&
+    !/\s/.test(value) &&
+    at > 0 &&
+    !value.slice(0, at).includes('@') &&
+    /^[^.].*\.[^.]+$/.test(host) &&
+    !host.endsWith('.')
+    ? value.toLowerCase()
+    : null;
+};
+/**
+ * `ContactIdentifiers.NormalizePhoneNumber`, written here on its own: raw
+ * input over 32 characters is refused; spaces, dashes, dots and parentheses
+ * go; a leading 00 becomes +; then E.164 (+, 8 to 15 digits, no leading 0).
+ */
+const fakePhone = (input: string): string | null => {
+  if (!input.trim() || input.length > 32) {
+    return null;
+  }
+  const compact = input.replace(/[ \-.()]/g, '').replace(/^00/, '+');
+  return /^\+[1-9]\d{7,14}$/.test(compact) ? compact : null;
+};
+/** `OrganizationInvitation.StatusAt`: an overdue PENDING one is EXPIRED. */
+const statusAt = (invitation: OrganizationInvitation, now: number) =>
+  invitation.status === 'PENDING' && Date.parse(invitation.expiresAt) <= now
+    ? 'EXPIRED'
+    : invitation.status;
+/** `InvitationStatusErrors.For`. */
+const NOT_PENDING: Readonly<Record<string, string>> = {
+  EXPIRED: 'Invitation.Expired',
+  ACCEPTED: 'Invitation.AlreadyAccepted',
+  REJECTED: 'Invitation.AlreadyRejected',
+  REVOKED: 'Invitation.Revoked',
+};
+
 /** The API's `:guid` route constraint. */
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * What `[FromQuery] int?` model binding makes of a query value: absent or
+ * blank is null; anything that is not an Int32 fails binding, which
+ * `[ApiController]` answers with a 400 before the action runs.
+ */
+function boundInt(value: string | null): number | null | 'invalid' {
+  const text = value?.trim() ?? '';
+  if (!text) {
+    return null;
+  }
+  const n = Number(text);
+  return /^[+-]?\d+$/.test(text) && n >= -2147483648 && n <= 2147483647
+    ? n
+    : 'invalid';
+}
+/** A model validation failure (`[ApiController]`): 400 without an errorCode. */
+const modelInvalid = (route: Route) =>
+  route.fulfill({
+    status: 400,
+    contentType: 'application/problem+json',
+    json: { status: 400, errors: { request: ['Invalid.'] }, traceId: 'e2e' },
+  });
+/** A JSON value System.Text.Json binds to `string?` (absent, null or a string). */
+const bindsToString = (value: unknown) =>
+  value === undefined || value === null || typeof value === 'string';
 
 /**
  * Network-level stand-in for the FreightPlatform Web API in **browser mode**,
@@ -110,6 +182,40 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  *   removing the last role 422 `OrganizationMember.RoleRequired`. Suspended
  *   members' roles may change. Only a request that passes them all meets a
  *   `roleChangeFailures` entry. Roles come back highest rank first.
+ * - lists, creates and revokes invitations (`…/invitations`) like
+ *   OrganizationInvitationsController and its handlers:
+ *   - list: 401, a model-binding 400 without a code for a `page` or
+ *     `pageSize` that is not an Int32 (before the handler), 404
+ *     `Organization.NotFound`, 403 without INVITATION.READ
+ *     (any organization status), 400 `Invitation.StatusInvalid` (trimmed,
+ *     any case), 400 `Paging.Invalid`; newest first (created, then id),
+ *     with the status as of now (an overdue PENDING one is EXPIRED, also for
+ *     the filter). Never a token.
+ *   - create: 401; then `[ApiController]` model validation, before the
+ *     handler and so before its 404/403/422: a 400 without a code for a
+ *     missing or non-object body, an e-mail or phone that is not a string,
+ *     roles that are not a list of strings, or the model limits (e-mail over
+ *     254, phone over 32 characters, more than 7 roles); then the handler:
+ *     404, 403 without
+ *     INVITATION.MANAGE, 422 `Organization.NotActive`, 400
+ *     `Invitation.RecipientRequired` unless exactly one of e-mail and phone,
+ *     `.RecipientEmailInvalid`, `.RecipientPhoneInvalid` (normalized as
+ *     `ContactIdentifiers` does), then each distinct role (default MEMBER;
+ *     trimmed, upper-cased): 400 `OrganizationRole.Unknown`, 403
+ *     `OrganizationRole.NotGrantable` (OWNER, or not ranked below the
+ *     caller); 409 `Invitation.AlreadyPending` while a pending, unexpired
+ *     invitation exists for that recipient. Then 201 with the invitation
+ *     (expiring in 7 days), a fresh 43-character token and delivery
+ *     `NOT_SENT`; only the invitation is kept, never the token.
+ *   - revoke: 401, 404, 403 without INVITATION.MANAGE, 422
+ *     `Organization.NotActive`, 404 `Invitation.NotFound`, 422 unless it
+ *     is still pending as of now (`Invitation.Expired`, `.AlreadyAccepted`,
+ *     `.AlreadyRejected`, `.Revoked`), 403 `OrganizationRole.NotGrantable`
+ *     unless the caller could grant every role on it that still exists
+ *     (roles the organization no longer has are left out, as the handler's
+ *     `OfType<string>()` does). No body is read, so no model validation.
+ *   Only requests that pass every check meet an `invitationCreateFailures`
+ *   or `invitationRevokeFailures` entry.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -205,6 +311,37 @@ export class FakeApi {
   }[] = [];
   /** Method and path of each role change received, in order. */
   readonly roleChangeRequests: string[] = [];
+  /** The invitations of each organization, by organization id (any order). */
+  readonly invitationsByOrganization: Record<
+    string,
+    readonly OrganizationInvitation[]
+  > = {};
+  /** Query string of each invitations list request received, in order. */
+  readonly invitationListQueries: string[] = [];
+  /** Answers for the next list requests that pass every check, one each. */
+  readonly invitationListFailures: { status: number; errorCode?: string }[] =
+    [];
+  /** Body of each create request received, in order. */
+  readonly invitationBodies: Record<string, unknown>[] = [];
+  /**
+   * Answers for the next creates that pass every check, one each. With
+   * `applied` the invitation IS created first (its token then lost).
+   */
+  readonly invitationCreateFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Path of each revoke request received, in order. */
+  readonly invitationRevokeRequests: string[] = [];
+  /** Like `invitationCreateFailures`, for revocations. */
+  readonly invitationRevokeFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Every invitation token issued, to check they never leak. */
+  readonly issuedInvitationTokens: string[] = [];
   /** Profile changes made through the API, by organization id. */
   private readonly edits = new Map<string, Partial<Organization>>();
   /** Body of each `POST /api/organizations` received, in order. */
@@ -336,6 +473,36 @@ export class FakeApi {
     if (roles && request.method() === 'GET') {
       this.roleRequests.push(path);
       return this.listRoles(route, decodeURIComponent(roles[1]));
+    }
+    const invitations = /^\/api\/organizations\/([^/]+)\/invitations$/.exec(
+      path,
+    );
+    if (
+      invitations &&
+      (request.method() === 'GET' || request.method() === 'POST')
+    ) {
+      if (!GUID.test(invitations[1])) {
+        return route.fulfill({ status: 404 }); // No route matches (`:guid`).
+      }
+      const organizationId = decodeURIComponent(invitations[1]);
+      return request.method() === 'GET'
+        ? this.listInvitations(route, organizationId)
+        : this.createInvitation(route, organizationId);
+    }
+    const revoke =
+      /^\/api\/organizations\/([^/]+)\/invitations\/([^/]+)\/revoke$/.exec(
+        path,
+      );
+    if (revoke && request.method() === 'POST') {
+      this.invitationRevokeRequests.push(path);
+      if (!GUID.test(revoke[1]) || !GUID.test(revoke[2])) {
+        return route.fulfill({ status: 404 }); // No route matches (`:guid`).
+      }
+      return this.revokeInvitation(
+        route,
+        decodeURIComponent(revoke[1]),
+        decodeURIComponent(revoke[2]),
+      );
     }
     const roleChange =
       /^\/api\/organizations\/([^/]+)\/members\/([^/]+)\/roles\/([^/]+)$/.exec(
@@ -559,6 +726,295 @@ export class FakeApi {
       return problem(route, failure.status, failure.errorCode);
     }
     return route.fulfill({ json: changed });
+  }
+
+  /** The caller's active organization, or the API's answer refusing it. */
+  private memberOf(route: Route, organizationId: string) {
+    const owner = this.ownerOf(route.request().headers()['authorization']);
+    if (!owner) {
+      return { refusal: route.fulfill({ status: 401 }) };
+    }
+    const organization = this.organizationsOf(owner).find(
+      (o) => o.id === organizationId,
+    );
+    return organization
+      ? { owner, organization }
+      : { refusal: problem(route, 404, 'Organization.NotFound') };
+  }
+
+  /** Like ListInvitationsHandler (see the class comment). */
+  private listInvitations(route: Route, organizationId: string) {
+    const url = new URL(route.request().url());
+    this.invitationListQueries.push(url.search);
+    if (!this.ownerOf(route.request().headers()['authorization'])) {
+      return route.fulfill({ status: 401 });
+    }
+    // Model binding of `int? page, int? pageSize`, before the handler.
+    const page = boundInt(url.searchParams.get('page'));
+    const pageSize = boundInt(url.searchParams.get('pageSize'));
+    if (page === 'invalid' || pageSize === 'invalid') {
+      return modelInvalid(route);
+    }
+    const found = this.memberOf(route, organizationId);
+    if (!found.organization) {
+      return found.refusal;
+    }
+    if (
+      !found.organization.membership.permissions.includes(
+        'ORGANIZATIONS.INVITATION.READ',
+      )
+    ) {
+      return problem(route, 403, 'Organization.Forbidden');
+    }
+    const status = url.searchParams.get('status')?.trim().toUpperCase() || null;
+    if (status && !(InvitationStatuses as readonly string[]).includes(status)) {
+      return problem(route, 400, 'Invitation.StatusInvalid');
+    }
+    // PageRequest.Create (defaults 1 and 20).
+    const p = page ?? 1;
+    const size = pageSize ?? 20;
+    if (p < 1 || p > 100_000 || size < 1 || size > 100) {
+      return problem(route, 400, 'Paging.Invalid');
+    }
+    const failure = this.invitationListFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const now = Date.now();
+    const matching = (this.invitationsByOrganization[organizationId] ?? [])
+      .map((i) => ({ ...i, status: statusAt(i, now) }))
+      .filter((i) => !status || i.status === status)
+      .sort(
+        (a, b) =>
+          Date.parse(b.createdAt) - Date.parse(a.createdAt) ||
+          (b.id < a.id ? -1 : b.id > a.id ? 1 : 0),
+      );
+    return route.fulfill({
+      json: aPage(
+        matching.slice((p - 1) * size, p * size),
+        p,
+        size,
+        matching.length,
+      ),
+    });
+  }
+
+  /** Like CreateInvitationHandler (see the class comment). */
+  private createInvitation(route: Route, organizationId: string) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(route.request().postData() || 'null');
+    } catch {
+      parsed = undefined; // Not JSON at all.
+    }
+    const body = (
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed
+        : {}
+    ) as Record<string, unknown>;
+    this.invitationBodies.push(body);
+    if (!this.ownerOf(route.request().headers()['authorization'])) {
+      return route.fulfill({ status: 401 });
+    }
+    // Model binding: [ApiController] requires a JSON object body whose
+    // e-mail and phone bind to string? and roles to a list of string?.
+    const rolesValue = body['roles'];
+    if (
+      body !== parsed ||
+      !bindsToString(body['email']) ||
+      !bindsToString(body['phoneNumber']) ||
+      !(
+        rolesValue === undefined ||
+        rolesValue === null ||
+        (Array.isArray(rolesValue) && rolesValue.every(bindsToString))
+      )
+    ) {
+      return modelInvalid(route);
+    }
+    const text = (key: string) =>
+      typeof body[key] === 'string' ? (body[key] as string) : '';
+    const requested = Array.isArray(body['roles'])
+      ? (body['roles'] as unknown[])
+      : [];
+    // [StringLength] / [MaxLength] on CreateInvitationRequest: model
+    // validation, before the handler (so before its 404, 403 and 422).
+    if (
+      text('email').length > 254 ||
+      text('phoneNumber').length > 32 ||
+      requested.length > 7
+    ) {
+      return modelInvalid(route);
+    }
+    const found = this.memberOf(route, organizationId);
+    if (!found.organization) {
+      return found.refusal;
+    }
+    const organization = found.organization;
+    if (
+      !organization.membership.permissions.includes(
+        'ORGANIZATIONS.INVITATION.MANAGE',
+      )
+    ) {
+      return problem(route, 403, 'Organization.Forbidden');
+    }
+    if (organization.status !== 'ACTIVE') {
+      return problem(route, 422, 'Organization.NotActive');
+    }
+    const hasEmail = !!text('email').trim();
+    const hasPhone = !!text('phoneNumber').trim();
+    if (hasEmail === hasPhone) {
+      return problem(route, 400, 'Invitation.RecipientRequired');
+    }
+    const recipient = hasEmail
+      ? fakeEmail(text('email'))
+      : fakePhone(text('phoneNumber'));
+    if (!recipient) {
+      return problem(
+        route,
+        400,
+        hasEmail
+          ? 'Invitation.RecipientEmailInvalid'
+          : 'Invitation.RecipientPhoneInvalid',
+      );
+    }
+    const codes = [
+      ...new Set(
+        (requested.length ? requested : ['MEMBER']).map((code) =>
+          typeof code === 'string' ? code.trim().toUpperCase() : null,
+        ),
+      ),
+    ];
+    const actorRank = rankOf(organization.membership.roles);
+    for (const code of codes) {
+      if (code === null || !(code in RANKS)) {
+        return problem(route, 400, 'OrganizationRole.Unknown');
+      }
+      if (code === 'OWNER' || actorRank <= RANKS[code]) {
+        return problem(route, 403, 'OrganizationRole.NotGrantable');
+      }
+    }
+    const now = Date.now();
+    const recipientType = hasEmail ? 'EMAIL' : 'PHONE';
+    const existing = this.invitationsByOrganization[organizationId] ?? [];
+    if (
+      existing.some(
+        (i) =>
+          i.recipientType === recipientType &&
+          i.recipient === recipient &&
+          statusAt(i, now) === 'PENDING',
+      )
+    ) {
+      return problem(route, 409, 'Invitation.AlreadyPending');
+    }
+    // Passed every check: an injected answer applies only now.
+    const failure = this.invitationCreateFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const created = new Date(now).toISOString();
+    const invitation: OrganizationInvitation = {
+      id: `0193a8c0-0000-7000-8000-${String(
+        Object.values(this.invitationsByOrganization).flat().length + 1,
+      ).padStart(12, 'b')}`,
+      organizationId,
+      recipientType,
+      recipient,
+      roles: byRank(codes as string[]),
+      status: 'PENDING',
+      expiresAt: new Date(now + 7 * 24 * 3600 * 1000).toISOString(),
+      invitedByUserId: found.owner,
+      createdAt: created,
+      respondedAt: null,
+      respondedByUserId: null,
+      revokedByUserId: null,
+    };
+    // An expired pending one for the recipient is persisted as EXPIRED.
+    this.invitationsByOrganization[organizationId] = [
+      ...existing.map((i) =>
+        i.recipientType === recipientType &&
+        i.recipient === recipient &&
+        i.status === 'PENDING'
+          ? { ...i, status: 'EXPIRED' as const, respondedAt: created }
+          : i,
+      ),
+      invitation,
+    ];
+    const token = randomBytes(32).toString('base64url');
+    this.issuedInvitationTokens.push(token);
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const answer: CreatedInvitation = {
+      invitation,
+      token,
+      delivery: 'NOT_SENT',
+    };
+    return route.fulfill({
+      status: 201,
+      headers: { 'cache-control': 'no-store' },
+      json: answer,
+    });
+  }
+
+  /** Like RevokeInvitationHandler (see the class comment). */
+  private revokeInvitation(
+    route: Route,
+    organizationId: string,
+    invitationId: string,
+  ) {
+    const found = this.memberOf(route, organizationId);
+    if (!found.organization) {
+      return found.refusal;
+    }
+    const organization = found.organization;
+    if (
+      !organization.membership.permissions.includes(
+        'ORGANIZATIONS.INVITATION.MANAGE',
+      )
+    ) {
+      return problem(route, 403, 'Organization.Forbidden');
+    }
+    if (organization.status !== 'ACTIVE') {
+      return problem(route, 422, 'Organization.NotActive');
+    }
+    const all = this.invitationsByOrganization[organizationId] ?? [];
+    const target = all.find(
+      (i) => i.id.toLowerCase() === invitationId.toLowerCase(),
+    );
+    if (!target) {
+      return problem(route, 404, 'Invitation.NotFound');
+    }
+    const now = Date.now();
+    const status = statusAt(target, now);
+    if (status !== 'PENDING') {
+      return problem(route, 422, NOT_PENDING[status]);
+    }
+    const actorRank = rankOf(organization.membership.roles);
+    // Roles the organization no longer has are left out (OfType<string>).
+    if (
+      !target.roles
+        .filter((code) => code in RANKS)
+        .every((code) => code !== 'OWNER' && actorRank > RANKS[code])
+    ) {
+      return problem(route, 403, 'OrganizationRole.NotGrantable');
+    }
+    const failure = this.invitationRevokeFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const revoked: OrganizationInvitation = {
+      ...target,
+      status: 'REVOKED',
+      revokedByUserId: found.owner,
+      respondedAt: new Date(now).toISOString(),
+    };
+    this.invitationsByOrganization[organizationId] = all.map((i) =>
+      i === target ? revoked : i,
+    );
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: revoked });
   }
 
   /** Like MemberRolesHandler (see the class comment). */

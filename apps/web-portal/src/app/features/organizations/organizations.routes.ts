@@ -64,6 +64,15 @@ export default [
             ],
           },
           {
+            path: 'invitations',
+            title: 'Lời mời tổ chức',
+            data: { breadcrumb: 'Lời mời' },
+            loadComponent: () =>
+              import('./organization-invitations-page').then(
+                (m) => m.OrganizationInvitationsPage,
+              ),
+          },
+          {
             path: 'edit',
             title: 'Chỉnh sửa hồ sơ tổ chức',
             data: { breadcrumb: 'Chỉnh sửa' },

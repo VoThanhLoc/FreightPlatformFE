@@ -1,4 +1,6 @@
 import {
+  InvitationRecipientType,
+  InvitationStatus,
   OrganizationMemberStatus,
   OrganizationStatus,
   OrganizationType,
@@ -32,6 +34,25 @@ export const MEMBER_STATUS_LABELS: Readonly<
   ACTIVE: 'Đang hoạt động',
   SUSPENDED: 'Tạm ngưng',
   REMOVED: 'Đã rời tổ chức',
+};
+
+/** Invitation statuses (`InvitationStatus`); every one but PENDING is final. */
+export const INVITATION_STATUS_LABELS: Readonly<
+  Record<InvitationStatus, string>
+> = {
+  PENDING: 'Đang chờ',
+  ACCEPTED: 'Đã chấp nhận',
+  REJECTED: 'Đã từ chối',
+  REVOKED: 'Đã thu hồi',
+  EXPIRED: 'Đã hết hạn',
+};
+
+/** How an invitation's recipient is identified (`InvitationRecipientType`). */
+export const INVITATION_RECIPIENT_TYPE_LABELS: Readonly<
+  Record<InvitationRecipientType, string>
+> = {
+  EMAIL: 'E-mail',
+  PHONE: 'Số điện thoại',
 };
 
 /** Names of the backend's default roles (`OrganizationRole.CreateDefault`). */
@@ -91,6 +112,17 @@ const MEMBER_DATE_FORMAT = new Intl.DateTimeFormat('vi-VN', {
 export function formatMemberDate(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : MEMBER_DATE_FORMAT.format(date);
+}
+
+const DATE_TIME_FORMAT = new Intl.DateTimeFormat('vi-VN', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
+/** A date with its time (e.g. an invitation's expiry); an unreadable one as is. */
+export function formatDateTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : DATE_TIME_FORMAT.format(date);
 }
 
 /** Organization and member ids are GUIDs: compared without regard to case. */

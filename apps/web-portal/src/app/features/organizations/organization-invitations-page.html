@@ -1,0 +1,306 @@
+<fp-ui-page-container [heading]="heading()">
+  @switch (profile().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải thông tin tổ chức…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không tìm thấy tổ chức"
+    message="Tổ chức không tồn tại hoặc bạn không còn quyền truy cập."
+  >
+    <a pButton routerLink="/organizations" [outlined]="true">
+      <span pButtonLabel>Về danh sách tổ chức</span>
+    </a>
+  </fp-ui-empty-state>
+  } @case ('failed') { @if (profileFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được thông tin tổ chức"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retryProfile()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } } @case ('loaded') { @if (organization(); as organization) {
+  <fp-organization-tabs [organization]="organization" />
+
+  @if (denied()) {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Bạn không có quyền xem lời mời"
+    message="Chỉ thành viên có quyền xem hoặc quản lý lời mời mới truy cập được mục này."
+  >
+    <a
+      pButton
+      [routerLink]="['/organizations', organization.id]"
+      [outlined]="true"
+    >
+      <span pButtonLabel>Về hồ sơ tổ chức</span>
+    </a>
+  </fp-ui-empty-state>
+  } @else {
+  <!-- Creating -->
+  @if (canManage()) { @if (creating() && loadedRoles(); as roles) {
+  <fp-invitation-create-panel
+    [organization]="organization"
+    [roles]="roles"
+    (created)="invitationCreated()"
+    (refused)="createRefused($event)"
+    (closed)="closeCreate()"
+  />
+  } @else if (rolesFailed()) {
+  <p class="notice" data-tone="error" role="alert">
+    <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+    <span
+      >Không tải được danh sách vai trò nên chưa thể tạo hoặc thu hồi lời
+      mời.</span
+    >
+    <button
+      pButton
+      type="button"
+      size="small"
+      [text]="true"
+      (click)="retryRoles()"
+    >
+      <span pButtonLabel>Thử lại</span>
+    </button>
+  </p>
+  } @else if (!creating()) {
+  <div class="create-bar">
+    <button
+      pButton
+      type="button"
+      class="create"
+      [disabled]="!loadedRoles()"
+      (click)="openCreate()"
+    >
+      <i class="pi pi-user-plus" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Tạo lời mời</span>
+    </button>
+  </div>
+  } } @else if (manageBlocked()) {
+  <p class="info">
+    <i class="pi pi-info-circle" aria-hidden="true"></i>
+    Tổ chức không ở trạng thái hoạt động nên không thể tạo hoặc thu hồi lời mời.
+  </p>
+  } @if (notice(); as notice) {
+  <p
+    class="notice"
+    [attr.data-tone]="notice.tone"
+    [attr.role]="notice.tone === 'error' ? 'alert' : 'status'"
+  >
+    <i
+      class="pi"
+      [class.pi-check-circle]="notice.tone === 'success'"
+      [class.pi-exclamation-triangle]="notice.tone === 'error'"
+      aria-hidden="true"
+    ></i>
+    <span>{{ notice.text }}</span>
+  </p>
+  }
+
+  <!-- Listing -->
+  @if (!canRead() || listForbidden()) {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Bạn không có quyền xem danh sách lời mời"
+    message="Bạn vẫn có thể tạo lời mời nếu được phép, nhưng không xem được các lời mời đã có."
+  />
+  } @else {
+  <div class="toolbar">
+    <label class="filter" for="fp-invitation-status">
+      <span>Trạng thái</span>
+      <select
+        id="fp-invitation-status"
+        class="p-inputtext"
+        (change)="changeStatus($event)"
+      >
+        <option value="" [selected]="!filter().status">Tất cả</option>
+        @for (option of statusOptions; track option.value) {
+        <option
+          [value]="option.value"
+          [selected]="option.value === filter().status"
+        >
+          {{ option.label }}
+        </option>
+        }
+      </select>
+    </label>
+    @if (result(); as result) { @if (result.totalCount > 0) {
+    <p class="summary" aria-live="polite">{{ result.totalCount }} lời mời</p>
+    } }
+  </div>
+
+  @if (listFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được danh sách lời mời"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retryList()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    } @if (failure.kind === 'validation' && filter().status) {
+    <button pButton type="button" [text]="true" (click)="clearFilters()">
+      <span pButtonLabel>Xóa bộ lọc</span>
+    </button>
+    }
+  </fp-ui-error-state>
+  } @else if (result(); as result) {
+  <div class="results" [attr.aria-busy]="busy() ? 'true' : null">
+    @if (pastLastPage()) {
+    <fp-ui-empty-state
+      icon="pi pi-search"
+      heading="Trang này không có lời mời nào"
+      message="Danh sách có thể đã thay đổi."
+    >
+      <button pButton type="button" [outlined]="true" (click)="goToPage(1)">
+        <span pButtonLabel>Về trang đầu</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else if (rows().length === 0) { @if (filter().status) {
+    <fp-ui-empty-state
+      icon="pi pi-filter-slash"
+      heading="Không có lời mời phù hợp"
+      message="Không có lời mời nào ở trạng thái đã chọn."
+    >
+      <button pButton type="button" [outlined]="true" (click)="clearFilters()">
+        <span pButtonLabel>Xóa bộ lọc</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else {
+    <fp-ui-empty-state
+      icon="pi pi-envelope"
+      heading="Chưa có lời mời nào"
+      message="Tổ chức chưa tạo lời mời nào."
+    />
+    } } @else {
+    <table class="invitations">
+      <caption class="visually-hidden">
+        Danh sách lời mời
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col">Người nhận</th>
+          <th scope="col">Vai trò</th>
+          <th scope="col">Trạng thái</th>
+          <th scope="col">Hết hạn</th>
+          <th scope="col">Ngày tạo</th>
+          @if (anyRevocable()) {
+          <th scope="col"><span class="visually-hidden">Thao tác</span></th>
+          }
+        </tr>
+      </thead>
+      <tbody>
+        @for (row of rows(); track row.invitation.id) {
+        <tr [attr.data-invitation-id]="row.invitation.id">
+          <td class="recipient" data-label="Người nhận">
+            <span class="recipient-value">{{ row.invitation.recipient }}</span>
+            <span class="recipient-type">{{ row.recipientType }}</span>
+          </td>
+          <td data-label="Vai trò">
+            <ul class="roles">
+              @for (role of row.roleLabels; track $index) {
+              <li class="role">{{ role }}</li>
+              }
+            </ul>
+          </td>
+          <td class="status" data-label="Trạng thái">
+            <fp-ui-status-tag
+              [status]="row.invitation.status"
+              [label]="row.statusLabel"
+            />
+          </td>
+          <td class="date" data-label="Hết hạn">
+            <time [attr.datetime]="row.invitation.expiresAt"
+              >{{ row.expires }}</time
+            >
+          </td>
+          <td class="date" data-label="Ngày tạo">
+            <time [attr.datetime]="row.invitation.createdAt"
+              >{{ row.created }}</time
+            >
+          </td>
+          @if (anyRevocable()) {
+          <td class="row-actions">
+            @if (row.revocable) {
+            <button
+              pButton
+              type="button"
+              size="small"
+              severity="danger"
+              [outlined]="true"
+              [disabled]="revoking()"
+              [attr.aria-label]="'Thu hồi lời mời gửi tới ' + row.invitation.recipient"
+              (click)="askRevoke(row)"
+            >
+              <span pButtonLabel>Thu hồi</span>
+            </button>
+            }
+          </td>
+          }
+        </tr>
+        }
+      </tbody>
+    </table>
+
+    @if (result.totalPages > 1) {
+    <nav class="pager" aria-label="Phân trang">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="busy() || result.page <= 1 ? 'true' : null"
+        (click)="result.page > 1 && goToPage(result.page - 1)"
+      >
+        <i class="pi pi-angle-left" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Trang trước</span>
+      </button>
+      <span class="page-info">
+        Trang {{ result.page }} / {{ result.totalPages }}
+      </span>
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="
+          busy() || result.page >= result.totalPages ? 'true' : null
+        "
+        (click)="result.page < result.totalPages && goToPage(result.page + 1)"
+      >
+        <span pButtonLabel>Trang sau</span>
+        <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+      </button>
+    </nav>
+    } }
+  </div>
+  } @else if (list().kind === 'loading') {
+  <fp-ui-loading-state message="Đang tải danh sách lời mời…" />
+  } } } @if (confirming()) {
+  <fp-ui-confirm-dialog
+    [open]="true"
+    heading="Thu hồi lời mời?"
+    [message]="confirmMessage()"
+    [confirmLabel]="revokeFailure() ? 'Thử lại' : 'Thu hồi lời mời'"
+    cancelLabel="Hủy"
+    [danger]="true"
+    [busy]="revoking()"
+    (confirmed)="confirmRevoke()"
+    (cancelled)="closeDialog()"
+  >
+    @if (revokeFailure(); as failure) {
+    <div class="dialog-error" role="alert">
+      <p>{{ failure.message }}</p>
+      <p>
+        Chưa xác nhận được kết quả. Bạn có thể thử lại; nếu lời mời đã được thu
+        hồi, danh sách mới nhất sẽ được hiển thị.
+      </p>
+      @if (failure.error.traceId; as traceId) {
+      <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+      }
+    </div>
+    }
+  </fp-ui-confirm-dialog>
+  } } } }
+</fp-ui-page-container>

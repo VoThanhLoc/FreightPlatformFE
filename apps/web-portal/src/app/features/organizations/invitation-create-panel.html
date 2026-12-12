@@ -1,0 +1,211 @@
+<section class="panel" aria-labelledby="fp-invite-heading">
+  @if (resultView(); as view) {
+  <h2 id="fp-invite-heading">Đã tạo lời mời</h2>
+  <div class="result">
+    <p class="created" role="status">
+      <i class="pi pi-check-circle" aria-hidden="true"></i>
+      Đã tạo lời mời cho {{ view.recipientType.toLowerCase() }}
+      <strong class="recipient">{{ view.recipient }}</strong>.
+    </p>
+
+    @if (view.notSent) {
+    <p class="delivery" data-delivery="NOT_SENT">
+      <i class="pi pi-info-circle" aria-hidden="true"></i>
+      <span
+        >Lời mời <strong>chưa được gửi</strong> tới người nhận: hệ thống chưa
+        tích hợp gửi e-mail hoặc SMS. Hãy tự chia sẻ mã lời mời dưới đây cho
+        người nhận.</span
+      >
+    </p>
+    } @else {
+    <p class="delivery" [attr.data-delivery]="view.delivery">
+      <i class="pi pi-info-circle" aria-hidden="true"></i>
+      <span>Trạng thái gửi: {{ view.delivery }}</span>
+    </p>
+    }
+
+    <dl class="facts">
+      <div>
+        <dt>Vai trò</dt>
+        <dd>{{ view.roleLabels.join(', ') }}</dd>
+      </div>
+      <div>
+        <dt>Hết hạn</dt>
+        <dd>
+          <time [attr.datetime]="view.expiresIso">{{ view.expires }}</time>
+        </dd>
+      </div>
+    </dl>
+
+    <div class="token-field">
+      <label for="fp-invite-token">Mã lời mời</label>
+      <div class="token-row">
+        <input
+          pInputText
+          id="fp-invite-token"
+          class="token"
+          type="text"
+          readonly
+          autocomplete="off"
+          spellcheck="false"
+          aria-describedby="fp-invite-token-warning"
+          [value]="view.token"
+          (focus)="selectToken($event)"
+        />
+        <button
+          pButton
+          type="button"
+          class="copy"
+          [outlined]="true"
+          (click)="copyToken()"
+        >
+          <i class="pi pi-copy" pButtonIcon aria-hidden="true"></i>
+          <span pButtonLabel>Sao chép mã</span>
+        </button>
+      </div>
+      <p class="warning" id="fp-invite-token-warning">
+        <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+        Mã này chỉ hiển thị một lần. Sau khi đóng mục này, tạo lời mời khác hoặc
+        rời trang, bạn không thể xem lại mã.
+      </p>
+      <p class="copy-status" aria-live="polite">
+        @switch (copy()) { @case ('copied') { Đã sao chép mã lời mời. } @case
+        ('failed') { Không sao chép được. Hãy chọn mã và sao chép thủ công. } }
+      </p>
+    </div>
+
+    <div class="actions">
+      <button pButton type="button" [outlined]="true" (click)="again()">
+        <span pButtonLabel>Tạo lời mời khác</span>
+      </button>
+      <button pButton type="button" (click)="close()">
+        <span pButtonLabel>Đóng</span>
+      </button>
+    </div>
+  </div>
+  } @else {
+  <h2 id="fp-invite-heading">Tạo lời mời</h2>
+  <form
+    class="form"
+    [formGroup]="form"
+    (ngSubmit)="submit()"
+    novalidate
+    [attr.aria-busy]="submitting() ? 'true' : null"
+  >
+    @if (failure(); as failure) {
+    <div class="alert" role="alert" tabindex="-1">
+      <i class="pi pi-exclamation-circle" aria-hidden="true"></i>
+      <div class="alert-body">
+        <p>{{ failure.message }}</p>
+        @if (failure.error.traceId; as traceId) {
+        <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+        }
+      </div>
+    </div>
+    }
+
+    <fieldset class="recipient-type">
+      <legend>
+        Mời qua <span class="required" aria-hidden="true">*</span>
+      </legend>
+      @for (option of typeOptions; track option.value) {
+      <label class="choice">
+        <input
+          type="radio"
+          formControlName="recipientType"
+          [value]="option.value"
+          [attr.disabled]="submitting() ? '' : null"
+        />
+        {{ option.label }}
+      </label>
+      }
+    </fieldset>
+
+    <div class="field">
+      <label for="fp-invite-recipient">
+        @if (form.controls.recipientType.value === 'EMAIL') { E-mail người nhận
+        } @else { Số điện thoại người nhận }
+        <span class="required" aria-hidden="true">*</span>
+      </label>
+      <input
+        pInputText
+        id="fp-invite-recipient"
+        formControlName="recipient"
+        required
+        spellcheck="false"
+        [type]="form.controls.recipientType.value === 'EMAIL' ? 'email' : 'tel'"
+        [attr.inputmode]="
+          form.controls.recipientType.value === 'EMAIL' ? 'email' : 'tel'
+        "
+        [attr.autocomplete]="'off'"
+        [readonly]="submitting()"
+        [attr.aria-invalid]="!!recipientError()"
+        [attr.aria-describedby]="
+          'fp-invite-recipient-hint' +
+          (recipientError() ? ' ' + fieldErrorId('fp-invite-recipient') : '')
+        "
+      />
+      <small class="hint" id="fp-invite-recipient-hint">
+        @if (form.controls.recipientType.value === 'EMAIL') { Ví dụ
+        ten@congty.vn. } @else { Dạng quốc tế, ví dụ +84901234567. }
+      </small>
+      <fp-ui-field-error
+        fieldId="fp-invite-recipient"
+        [message]="recipientError()"
+      />
+    </div>
+
+    <fieldset
+      class="roles"
+      [attr.aria-invalid]="!!rolesError()"
+      [attr.aria-describedby]="
+        'fp-invite-roles-hint' +
+        (rolesError() ? ' ' + fieldErrorId('fp-invite-roles') : '')
+      "
+    >
+      <legend>Vai trò</legend>
+      <div class="role-choices">
+        @for (role of choices(); track role.code) {
+        <label class="choice">
+          <input
+            type="checkbox"
+            [value]="role.code"
+            [checked]="isChosen(role.code)"
+            [disabled]="submitting()"
+            (change)="toggleRole(role.code, $event)"
+          />
+          {{ roleLabel(role.code) }}
+        </label>
+        }
+      </div>
+      <small class="hint" id="fp-invite-roles-hint">
+        @if (defaultAllowed()) { Không chọn vai trò nào: người nhận có vai trò
+        mặc định Thành viên. } @else { Chọn ít nhất một vai trò. } Bạn chỉ cấp
+        được vai trò thấp hơn vai trò của mình.
+      </small>
+      <fp-ui-field-error fieldId="fp-invite-roles" [message]="rolesError()" />
+    </fieldset>
+
+    <p class="note">
+      <i class="pi pi-info-circle" aria-hidden="true"></i>
+      Hệ thống chưa gửi e-mail hoặc SMS. Sau khi tạo, bạn sẽ nhận một mã lời mời
+      để tự chia sẻ cho người nhận.
+    </p>
+
+    <div class="actions">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [disabled]="submitting()"
+        (click)="close()"
+      >
+        <span pButtonLabel>Hủy</span>
+      </button>
+      <button pButton type="submit" [loading]="submitting()">
+        <span pButtonLabel>Tạo lời mời</span>
+      </button>
+    </div>
+  </form>
+  }
+</section>

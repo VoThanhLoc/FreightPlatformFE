@@ -1,0 +1,270 @@
+:host {
+  display: block;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-3) var(--fp-space-6);
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.filter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-1);
+  min-width: 14rem;
+
+  span {
+    font-weight: var(--fp-font-weight-semibold);
+  }
+
+  select {
+    padding-right: 2.25rem;
+    cursor: pointer;
+    appearance: none;
+    background: var(--fp-color-surface)
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")
+      no-repeat right 0.75rem center / 1rem;
+  }
+}
+
+// Muted text.
+.summary,
+.page-info,
+.trace,
+.recipient-type,
+.info {
+  color: var(--fp-color-text-muted);
+}
+
+.summary,
+.trace {
+  margin: 0;
+}
+
+.trace,
+.recipient-type {
+  font-size: var(--fp-font-size-sm);
+}
+
+.status,
+.date,
+.row-actions {
+  white-space: nowrap;
+}
+
+.invitations {
+  width: 100%;
+  border-spacing: 0;
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  th,
+  td {
+    padding: var(--fp-space-3) var(--fp-space-4);
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  th {
+    color: var(--fp-color-text-muted);
+    font-size: var(--fp-font-size-sm);
+    font-weight: var(--fp-font-weight-semibold);
+    border-bottom: 1px solid var(--fp-color-border);
+  }
+
+  tbody tr + tr td {
+    border-top: 1px solid var(--fp-color-border);
+  }
+
+  tbody tr:hover {
+    background: var(--fp-color-bg);
+  }
+}
+
+.roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.role {
+  padding: 0 var(--fp-space-2);
+  font-size: var(--fp-font-size-sm);
+  font-weight: var(--fp-font-weight-semibold);
+  white-space: nowrap;
+  background: var(--fp-color-bg);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-sm);
+}
+
+.pager {
+  display: flex;
+  gap: var(--fp-space-3);
+  align-items: center;
+  justify-content: center;
+  margin-top: var(--fp-space-4);
+}
+
+// Phones and narrow tablets: one card per invitation.
+@media (max-width: 48rem) {
+  .filter {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+
+  .invitations {
+    background: none;
+    border: 0;
+
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    tbody,
+    tr,
+    td {
+      display: block;
+    }
+
+    tbody tr {
+      margin-bottom: var(--fp-space-3);
+      padding: var(--fp-space-3) var(--fp-space-4);
+      background: var(--fp-color-surface);
+      border: 1px solid var(--fp-color-border);
+      border-radius: var(--fp-radius-md);
+    }
+
+    tbody tr + tr td {
+      border-top: 0;
+    }
+
+    td {
+      padding: var(--fp-space-1) 0;
+    }
+
+    td[data-label]:not(.recipient) {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fp-space-2);
+      align-items: center;
+    }
+
+    td[data-label]:not(.recipient)::before {
+      content: attr(data-label) ':';
+      color: var(--fp-color-text-muted);
+    }
+  }
+
+  .pager {
+    justify-content: space-between;
+  }
+
+  .create-bar > * {
+    justify-content: center;
+    width: 100%;
+  }
+
+  .row-actions {
+    text-align: left;
+  }
+}
+
+// A newer page or filter is loading over these results.
+.results[aria-busy='true'] {
+  opacity: 0.6;
+}
+
+// The pager uses aria-disabled rather than disabled, so a focused button keeps
+// keyboard focus when it stops applying (busy, or the last page reached).
+.pager [aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.create-bar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+// Spacing below each block above the list.
+.toolbar,
+.create-bar,
+.info,
+.notice {
+  margin: 0 0 var(--fp-space-4);
+}
+
+.info {
+  display: flex;
+  gap: var(--fp-space-2);
+}
+
+.recipient-value {
+  display: block;
+  font-weight: var(--fp-font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.row-actions {
+  text-align: right;
+}
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2) var(--fp-space-3);
+  align-items: center;
+  padding: var(--fp-space-3) var(--fp-space-4);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  &[data-tone='success'] {
+    background: var(--p-green-50, #f0fdf4);
+    border-color: var(--p-green-300, #86efac);
+    --fp-tone: var(--p-green-700, #15803d);
+  }
+
+  &[data-tone='error'] {
+    background: var(--p-red-50, #fef2f2);
+    border-color: var(--p-red-300, #fca5a5);
+    --fp-tone: var(--p-red-700, #b91c1c);
+  }
+
+  .pi {
+    color: var(--fp-tone);
+  }
+}
+
+.dialog-error {
+  display: grid;
+  gap: var(--fp-space-2);
+  margin-top: var(--fp-space-3);
+  padding: var(--fp-space-3);
+  color: var(--p-red-800, #991b1b);
+  background: var(--p-red-50, #fef2f2);
+  border-radius: var(--fp-radius-sm);
+
+  p {
+    margin: 0;
+  }
+}
