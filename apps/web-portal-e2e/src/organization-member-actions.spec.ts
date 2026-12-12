@@ -387,9 +387,10 @@ test.describe('fake API: member status changes', () => {
       errorCode: null,
       memberStatus: 'REMOVED',
     });
+    // `FindMember` skips REMOVED members: 404, not 422 AlreadyRemoved.
     expect(await send('DELETE', `${base}/${driver.id}`)).toEqual({
-      status: 422,
-      errorCode: 'OrganizationMember.AlreadyRemoved',
+      status: 404,
+      errorCode: 'OrganizationMember.NotFound',
       memberStatus: null,
     });
   });

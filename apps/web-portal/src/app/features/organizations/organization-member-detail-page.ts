@@ -60,6 +60,7 @@ import {
   MemberAction,
   mayManageMembers,
 } from './member-actions';
+import { availableRoleChanges, mayAssignRoles } from './member-roles';
 import { organizationRouteOf } from './organization-route';
 import { OrganizationTabs } from './organization-tabs';
 
@@ -93,16 +94,25 @@ type RolesState =
   | { readonly kind: 'loaded'; readonly roles: readonly OrganizationRole[] }
   | { readonly kind: 'failed' };
 
+/** A role assignment or removal (`MemberRolesHandler`). */
+interface RoleChange {
+  readonly kind: 'assign' | 'unassign';
+  readonly role: string;
+}
+
+/** Any change this page sends: a status change or a role change. */
+type Change = MemberAction | RoleChange;
+
 type MutationState =
   | { readonly kind: 'idle' }
-  | { readonly kind: 'running'; readonly action: MemberAction }
+  | { readonly kind: 'running'; readonly action: Change }
   /**
    * The outcome is not known (network, 5xx, unexpected answer): shown in the
    * dialog, which stays open; the user may send it again. Never resent alone.
    */
   | {
       readonly kind: 'failed';
-      readonly action: MemberAction;
+      readonly action: Change;
       readonly failure: ApiErrorDescription;
     };
 
@@ -116,6 +126,16 @@ const DONE: Readonly<Record<MemberAction, string>> = {
   reactivate: 'Đã kích hoạt lại thành viên.',
   remove: 'Đã xóa thành viên khỏi tổ chức.',
 };
+
+function doneText(change: Change): string {
+  if (typeof change === 'string') {
+    return DONE[change];
+  }
+  const label = labelOf(ORGANIZATION_ROLE_LABELS, change.role);
+  return change.kind === 'assign'
+    ? `Đã thêm vai trò ${label}.`
+    : `Đã gỡ vai trò ${label}.`;
+}
 
 /** Shown under the server's message when the latest state was read again. */
 const RELOADED = 'Thông tin thành viên đã được tải lại.';
@@ -142,6 +162,8 @@ interface MemberView {
   readonly statusLabel: string;
   /** In the API's order (highest rank first); unknown codes shown as is. */
   readonly roleLabels: readonly string[];
+  /** The same roles with their codes (for the role changes). */
+  readonly roles: readonly { readonly code: string; readonly label: string }[];
   readonly updated: DateField;
   readonly lifecycle: readonly DateField[];
 }
@@ -201,8 +223,11 @@ export class OrganizationMemberDetailPage {
 
   protected readonly roles = signal<RolesState>({ kind: 'idle' });
   protected readonly mutation = signal<MutationState>({ kind: 'idle' });
-  /** The action whose confirmation dialog is open. */
-  protected readonly confirming = signal<MemberAction | null>(null);
+  /**
+   * The change whose dialog is open: a confirmation, or (for an assignment,
+   * sent without one) the failure whose outcome is not known.
+   */
+  protected readonly confirming = signal<Change | null>(null);
   protected readonly notice = signal<Notice | null>(null);
 
   private readonly profileRetries = new Subject<void>();
@@ -268,6 +293,10 @@ export class OrganizationMemberDetailPage {
       roleLabels: member.roles.map((role) =>
         labelOf(ORGANIZATION_ROLE_LABELS, role),
       ),
+      roles: member.roles.map((code) => ({
+        code,
+        label: labelOf(ORGANIZATION_ROLE_LABELS, code),
+      })),
       updated: dateField('Cập nhật lần cuối', member.updatedAt),
       lifecycle,
     };
@@ -286,13 +315,31 @@ export class OrganizationMemberDetailPage {
       roles.kind === 'loaded' ? roles.roles : null,
     );
   });
+  /** The role changes offered (see {@link availableRoleChanges}). */
+  protected readonly roleChanges = computed(() => {
+    const roles = this.roles();
+    return availableRoleChanges(
+      this.organization(),
+      this.member(),
+      roles.kind === 'loaded' ? roles.roles : null,
+    );
+  });
   protected readonly running = computed(
     () => this.mutation().kind === 'running',
   );
+  /** The role code being assigned right now (its button shows a spinner). */
+  protected readonly assigning = computed(() => {
+    const state = this.mutation();
+    return state.kind === 'running' &&
+      typeof state.action !== 'string' &&
+      state.action.kind === 'assign'
+      ? state.action.role
+      : null;
+  });
   protected readonly rolesFailed = computed(
     () =>
       this.roles().kind === 'failed' &&
-      mayManageMembers(this.organization()) &&
+      worthRoles(this.organization()) &&
       !!this.member(),
   );
   protected readonly mutationFailure = computed(() => {
@@ -303,6 +350,22 @@ export class OrganizationMemberDetailPage {
     const action = this.confirming();
     const name = this.view()?.name ?? '';
     const organization = this.organization()?.organizationName ?? '';
+    if (action && typeof action !== 'string') {
+      const label = labelOf(ORGANIZATION_ROLE_LABELS, action.role);
+      return action.kind === 'assign'
+        ? {
+            heading: 'Thêm vai trò?',
+            message: `Thêm vai trò ${label} cho ${name} trong tổ chức ${organization}.`,
+            confirm: 'Thêm vai trò',
+            danger: false,
+          }
+        : {
+            heading: 'Gỡ vai trò?',
+            message: `${name} sẽ không còn vai trò ${label} trong tổ chức ${organization}. Các vai trò khác và trạng thái thành viên được giữ nguyên.`,
+            confirm: 'Gỡ vai trò',
+            danger: true,
+          };
+    }
     switch (action) {
       case 'suspend':
         return {
@@ -419,12 +482,13 @@ export class OrganizationMemberDetailPage {
       )
       .subscribe((state) => this.detail.set(state));
 
-    // The roles' ranks decide which members the viewer outranks; only asked
-    // for when status changes are possible at all.
+    // The roles' ranks decide which members the viewer outranks and which
+    // roles they may grant; only asked for when status or role changes are
+    // possible at all.
     combineLatest([this.viewed, this.roleRetries.pipe(startWith(undefined))])
       .pipe(
         switchMap(([organization]) =>
-          organization && mayManageMembers(organization)
+          organization && worthRoles(organization)
             ? this.loadRoles(organization.id)
             : of<RolesState>({ kind: 'idle' }),
         ),
@@ -447,6 +511,27 @@ export class OrganizationMemberDetailPage {
     this.confirming.set(action);
   }
 
+  /** Opens the confirmation for removing `role` (only offered roles). */
+  protected askUnassign(role: string): void {
+    if (this.running() || !this.roleChanges().removable.includes(role)) {
+      return;
+    }
+    this.notice.set(null);
+    this.mutation.set({ kind: 'idle' });
+    this.confirming.set({ kind: 'unassign', role });
+  }
+
+  /** Assigns `role` straight away (only offered roles; no confirmation). */
+  protected assign(role: string): void {
+    if (this.running()) {
+      return;
+    }
+    this.notice.set(null);
+    this.mutation.set({ kind: 'idle' });
+    this.confirming.set(null);
+    this.run({ kind: 'assign', role });
+  }
+
   protected closeDialog(): void {
     if (this.running()) {
       return;
@@ -458,12 +543,30 @@ export class OrganizationMemberDetailPage {
   /** Sends the confirmed change once; a failure is never resent by itself. */
   protected confirm(): void {
     const action = this.confirming();
+    if (action) {
+      this.run(action);
+    }
+  }
+
+  /** Whether `change` is still offered for the member shown. */
+  private allowed(change: Change): boolean {
+    if (typeof change === 'string') {
+      return this.actions().includes(change);
+    }
+    const offered = this.roleChanges();
+    return change.kind === 'assign'
+      ? offered.assignable.some((role) => role.code === change.role)
+      : offered.removable.includes(change.role);
+  }
+
+  /** Sends `change` once, if still allowed; never resent by itself. */
+  private run(action: Change): void {
     const organization = this.organization();
     const member = this.member();
-    if (!action || !organization || !member || this.running()) {
+    if (!organization || !member || this.running()) {
       return;
     }
-    if (!this.actions().includes(action)) {
+    if (!this.allowed(action)) {
       this.confirming.set(null); // No longer allowed: nothing is sent.
       return;
     }
@@ -479,7 +582,7 @@ export class OrganizationMemberDetailPage {
           this.detail.set({ kind: 'loaded', member: updated });
           this.mutation.set({ kind: 'idle' });
           this.confirming.set(null);
-          this.notice.set({ tone: 'success', text: DONE[action] });
+          this.notice.set({ tone: 'success', text: doneText(action) });
         },
         error: (cause: unknown) => {
           if (epoch === this.epoch) {
@@ -490,10 +593,15 @@ export class OrganizationMemberDetailPage {
   }
 
   private send(
-    action: MemberAction,
+    action: Change,
     organizationId: string,
     memberId: string,
   ): Observable<OrganizationMember> {
+    if (typeof action !== 'string') {
+      return action.kind === 'assign'
+        ? this.api.assignRole(organizationId, memberId, action.role)
+        : this.api.removeRole(organizationId, memberId, action.role);
+    }
     switch (action) {
       case 'suspend':
         return this.api.suspendMember(organizationId, memberId);
@@ -505,7 +613,7 @@ export class OrganizationMemberDetailPage {
   }
 
   private mutationFailed(
-    action: MemberAction,
+    action: Change,
     organizationId: string,
     memberId: string,
     cause: unknown,
@@ -540,19 +648,25 @@ export class OrganizationMemberDetailPage {
         return;
       // 409: changed concurrently. 422: the member's status (e.g. already
       // suspended, possibly by an earlier attempt), the organization's, the
-      // last owner. Show the latest state.
+      // last owner, the member's last role. 400 `OrganizationRole.Unknown`:
+      // the organization's roles changed. Show the latest state.
       case 'conflict':
       case 'business-rule':
+      case 'validation':
         close({ tone: 'error', text: `${failure.message} ${RELOADED}` });
         if (failure.error.errorCode === OrganizationErrorCodes.NotActive) {
           this.refreshPermissions(organizationId); // The organization's status.
         }
+        if (failure.error.errorCode === OrganizationErrorCodes.RoleUnknown) {
+          this.roleRetries.next(); // The organization's roles.
+        }
         this.refreshMember(organizationId, memberId);
         return;
       default:
-        // Unknown outcome: the dialog stays open with the error; the user
-        // may confirm again.
+        // Unknown outcome: the dialog stays (or, for an assignment, comes)
+        // open with the error; the user may confirm again.
         this.mutation.set({ kind: 'failed', action, failure });
+        this.confirming.set(action);
     }
   }
 
@@ -591,6 +705,10 @@ export class OrganizationMemberDetailPage {
       }),
       startWith<RolesState>({ kind: 'idle' }),
     );
+  }
+
+  protected roleLabel(code: string): string {
+    return labelOf(ORGANIZATION_ROLE_LABELS, code);
   }
 
   protected retryProfile(): void {
@@ -710,4 +828,9 @@ export class OrganizationMemberDetailPage {
         },
       });
   }
+}
+
+/** Whether status or role changes are possible at all (the roles are worth loading). */
+function worthRoles(organization: Organization | null): boolean {
+  return mayManageMembers(organization) || mayAssignRoles(organization);
 }

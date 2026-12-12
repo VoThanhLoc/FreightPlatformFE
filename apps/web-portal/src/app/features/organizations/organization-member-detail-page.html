@@ -226,14 +226,54 @@
 
     <section class="card roles-card" aria-labelledby="fp-member-roles">
       <h2 id="fp-member-roles">Vai trò</h2>
-      @if (view.roleLabels.length) {
-      <ul class="roles">
-        @for (role of view.roleLabels; track $index) {
-        <li class="role">{{ role }}</li>
+      @if (view.roles.length) {
+      <ul class="roles" aria-label="Vai trò hiện tại">
+        @for (role of view.roles; track $index) {
+        <li class="role">
+          <span class="role-label">{{ role.label }}</span>
+          @if (roleChanges().removable.includes(role.code)) {
+          <button
+            type="button"
+            class="role-remove"
+            [attr.aria-label]="'Gỡ vai trò ' + role.label"
+            [title]="'Gỡ vai trò ' + role.label"
+            [disabled]="running()"
+            (click)="askUnassign(role.code)"
+          >
+            <i class="pi pi-times" aria-hidden="true"></i>
+          </button>
+          }
+        </li>
         }
       </ul>
       } @else {
       <p class="empty">Không có vai trò</p>
+      } @if (roleChanges().allowed && view.member.roles.length === 1) {
+      <p class="role-hint">
+        Thành viên cần ít nhất một vai trò: hãy thêm vai trò khác trước khi gỡ
+        vai trò hiện tại.
+      </p>
+      } @if (roleChanges().assignable.length) {
+      <div class="role-add" role="group" aria-labelledby="fp-role-add">
+        <h3 id="fp-role-add">Có thể thêm</h3>
+        <div class="role-add-buttons">
+          @for (role of roleChanges().assignable; track role.code) {
+          <button
+            pButton
+            type="button"
+            size="small"
+            [outlined]="true"
+            [disabled]="running()"
+            [loading]="assigning() === role.code"
+            [attr.aria-label]="'Thêm vai trò ' + roleLabel(role.code)"
+            (click)="assign(role.code)"
+          >
+            <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
+            <span pButtonLabel>{{ roleLabel(role.code) }}</span>
+          </button>
+          }
+        </div>
+      </div>
       }
     </section>
   </div>

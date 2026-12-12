@@ -158,11 +158,73 @@ code {
 }
 
 .role {
+  display: inline-flex;
+  gap: var(--fp-space-1);
+  align-items: center;
   padding: 0 var(--fp-space-2);
   font-weight: var(--fp-font-weight-semibold);
   background: var(--fp-color-bg);
   border: 1px solid var(--fp-color-border);
   border-radius: var(--fp-radius-sm);
+}
+
+.role-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-right: calc(-1 * var(--fp-space-1));
+  padding: 0;
+  color: var(--fp-color-text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--fp-radius-sm);
+  cursor: pointer;
+
+  .pi {
+    font-size: var(--fp-font-size-xs);
+  }
+
+  &:hover:not(:disabled) {
+    color: var(--p-red-700, #b91c1c);
+    background: var(--p-red-50, #fef2f2);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fp-color-primary);
+    outline-offset: 1px;
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+}
+
+.role-hint {
+  margin: var(--fp-space-3) 0 0;
+  color: var(--fp-color-text-muted);
+  font-size: var(--fp-font-size-sm);
+}
+
+.role-add {
+  margin-top: var(--fp-space-4);
+  padding-top: var(--fp-space-4);
+  border-top: 1px solid var(--fp-color-border);
+
+  h3 {
+    margin: 0 0 var(--fp-space-2);
+    color: var(--fp-color-text-muted);
+    font-size: var(--fp-font-size-sm);
+    font-weight: var(--fp-font-weight-semibold);
+  }
+}
+
+.role-add-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2);
 }
 
 .trace {

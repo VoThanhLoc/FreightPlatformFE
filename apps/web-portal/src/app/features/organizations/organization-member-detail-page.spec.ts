@@ -402,7 +402,20 @@ describe('OrganizationMemberDetailPage', () => {
           squash(b.textContent),
         ),
       ).toEqual(['Tạm ngưng', 'Xóa khỏi tổ chức']);
-      expect(page().querySelectorAll('button')).toHaveLength(2);
+      // …and the role changes of Step 5.4 (organization-member-detail-page.
+      // roles.spec): every grantable role it does not hold, and removing
+      // either of its two roles. No other button.
+      expect(
+        Array.from(page().querySelectorAll('.role-add button'), (b) =>
+          squash(b.textContent),
+        ),
+      ).toEqual(['Quản trị viên', 'Quản lý', 'Kế toán', 'Thành viên']);
+      expect(
+        Array.from(page().querySelectorAll('.role-remove'), (b) =>
+          b.getAttribute('aria-label'),
+        ),
+      ).toEqual(['Gỡ vai trò Điều phối viên', 'Gỡ vai trò Tài xế']);
+      expect(page().querySelectorAll('button')).toHaveLength(8);
     });
 
     it('shows each role as a chip, in the API’s order', async () => {

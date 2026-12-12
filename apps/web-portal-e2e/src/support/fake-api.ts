@@ -33,6 +33,11 @@ const RANKS: Readonly<Record<string, number>> = {
 };
 const rankOf = (roles: readonly string[]) =>
   Math.max(0, ...roles.map((role) => RANKS[role] ?? 0));
+/** `Organization.RoleCodesOf`: highest rank first, then by code. */
+const byRank = (roles: readonly string[]) =>
+  [...roles].sort(
+    (a, b) => (RANKS[b] ?? 0) - (RANKS[a] ?? 0) || (a < b ? -1 : a > b ? 1 : 0),
+  );
 
 /** The API's `:guid` route constraint. */
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -84,13 +89,27 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  *   `POST …/reactivate`, `DELETE …/members/{id}`) like
  *   ChangeMemberStatusHandler: 401, 404 `Organization.NotFound` for a
  *   non-member, 403 without MEMBER.MANAGE, 422 `Organization.NotActive`, 404
- *   `OrganizationMember.NotFound`, 422 `OrganizationMember.CannotManageSelf`,
+ *   `OrganizationMember.NotFound` (also for a REMOVED member: `FindMember`
+ *   skips them), 422 `OrganizationMember.CannotManageSelf`,
  *   403 `OrganizationMember.NotManageable` unless the caller's highest rank is
  *   strictly above the member's, then the member's status (422
- *   `OrganizationMember.NotActive`, `.NotSuspended`, `.AlreadyRemoved`).
+ *   `OrganizationMember.NotActive`, `.NotSuspended`).
  *   Only a request that passes them all meets a `memberStatusFailures` entry.
  *   A change sets the status and its timestamps as the domain does, and is
  *   what the members list and detail then return.
+ * - assigns and removes roles (`PUT` / `DELETE …/members/{id}/roles/{code}`)
+ *   like MemberRolesHandler: 401, 404 `Organization.NotFound` for a
+ *   non-member, 403 without ROLE.ASSIGN, 422 `Organization.NotActive`, 400
+ *   `OrganizationRole.Unknown` (the code trimmed and upper-cased), 404
+ *   `OrganizationMember.NotFound` (REMOVED members too), 422
+ *   `OrganizationMember.CannotManageSelf`, 403
+ *   `OrganizationMember.NotManageable` unless the caller outranks the member,
+ *   403 `OrganizationRole.NotGrantable` for OWNER or a role not ranked below
+ *   the caller; then the domain: assigning a held role or removing an absent
+ *   one answers 200 with the member unchanged (no `updatedAt` change), and
+ *   removing the last role 422 `OrganizationMember.RoleRequired`. Suspended
+ *   members' roles may change. Only a request that passes them all meets a
+ *   `roleChangeFailures` entry. Roles come back highest rank first.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -175,6 +194,17 @@ export class FakeApi {
   readonly memberStatusRequests: string[] = [];
   /** Path of each roles request received, in order. */
   readonly roleRequests: string[] = [];
+  /**
+   * Answers for the next role changes that pass every check, one each, like
+   * `memberStatusFailures` (`applied`: the change IS made first).
+   */
+  readonly roleChangeFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Method and path of each role change received, in order. */
+  readonly roleChangeRequests: string[] = [];
   /** Profile changes made through the API, by organization id. */
   private readonly edits = new Map<string, Partial<Organization>>();
   /** Body of each `POST /api/organizations` received, in order. */
@@ -306,6 +336,26 @@ export class FakeApi {
     if (roles && request.method() === 'GET') {
       this.roleRequests.push(path);
       return this.listRoles(route, decodeURIComponent(roles[1]));
+    }
+    const roleChange =
+      /^\/api\/organizations\/([^/]+)\/members\/([^/]+)\/roles\/([^/]+)$/.exec(
+        path,
+      );
+    if (
+      roleChange &&
+      (request.method() === 'PUT' || request.method() === 'DELETE')
+    ) {
+      this.roleChangeRequests.push(`${request.method()} ${path}`);
+      if (!GUID.test(roleChange[1]) || !GUID.test(roleChange[2])) {
+        return route.fulfill({ status: 404 }); // No route matches (`:guid`).
+      }
+      return this.changeMemberRole(
+        route,
+        decodeURIComponent(roleChange[1]),
+        decodeURIComponent(roleChange[2]),
+        decodeURIComponent(roleChange[3]),
+        request.method() === 'PUT',
+      );
     }
     const statusChange =
       /^\/api\/organizations\/([^/]+)\/members\/([^/]+)(\/suspend|\/reactivate)?$/.exec(
@@ -465,8 +515,10 @@ export class FakeApi {
       return problem(route, 422, 'Organization.NotActive');
     }
     const members = this.membersByOrganization[organizationId] ?? [];
+    // `FindMember`: current (ACTIVE or SUSPENDED) members only.
     const target = members.find(
-      (m) => m.id.toLowerCase() === memberId.toLowerCase(),
+      (m) =>
+        m.id.toLowerCase() === memberId.toLowerCase() && m.status !== 'REMOVED',
     );
     if (!target) {
       return problem(route, 404, 'OrganizationMember.NotFound');
@@ -484,9 +536,7 @@ export class FakeApi {
         ? 'OrganizationMember.NotActive'
         : change === 'reactivate' && target.status !== 'SUSPENDED'
           ? 'OrganizationMember.NotSuspended'
-          : change === 'remove' && target.status === 'REMOVED'
-            ? 'OrganizationMember.AlreadyRemoved'
-            : null;
+          : null;
     if (refused) {
       return problem(route, 422, refused);
     }
@@ -509,6 +559,87 @@ export class FakeApi {
       return problem(route, failure.status, failure.errorCode);
     }
     return route.fulfill({ json: changed });
+  }
+
+  /** Like MemberRolesHandler (see the class comment). */
+  private changeMemberRole(
+    route: Route,
+    organizationId: string,
+    memberId: string,
+    roleCode: string,
+    assign: boolean,
+  ) {
+    const owner = this.ownerOf(route.request().headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const organization = this.organizationsOf(owner).find(
+      (o) => o.id === organizationId,
+    );
+    if (!organization) {
+      return problem(route, 404, 'Organization.NotFound');
+    }
+    if (
+      !organization.membership.permissions.includes('ORGANIZATIONS.ROLE.ASSIGN')
+    ) {
+      return problem(route, 403, 'Organization.Forbidden');
+    }
+    if (organization.status !== 'ACTIVE') {
+      return problem(route, 422, 'Organization.NotActive');
+    }
+    const code = roleCode.trim().toUpperCase();
+    if (!(code in RANKS)) {
+      return problem(route, 400, 'OrganizationRole.Unknown');
+    }
+    const members = this.membersByOrganization[organizationId] ?? [];
+    const target = members.find(
+      (m) =>
+        m.id.toLowerCase() === memberId.toLowerCase() && m.status !== 'REMOVED',
+    );
+    if (!target) {
+      return problem(route, 404, 'OrganizationMember.NotFound');
+    }
+    if (
+      target.id.toLowerCase() === organization.membership.memberId.toLowerCase()
+    ) {
+      return problem(route, 422, 'OrganizationMember.CannotManageSelf');
+    }
+    const actorRank = rankOf(organization.membership.roles);
+    if (actorRank <= rankOf(target.roles)) {
+      return problem(route, 403, 'OrganizationMember.NotManageable');
+    }
+    if (code === 'OWNER' || actorRank <= RANKS[code]) {
+      return problem(route, 403, 'OrganizationRole.NotGrantable');
+    }
+    const held = target.roles.includes(code);
+    if (!assign && held && target.roles.length === 1) {
+      return problem(route, 422, 'OrganizationMember.RoleRequired');
+    }
+    // Passed every check: an injected answer applies only now.
+    const failure = this.roleChangeFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    let result = target;
+    if (assign !== held) {
+      // A change (not a no-op): the member's `updatedAt` moves.
+      result = {
+        ...target,
+        roles: byRank(
+          assign
+            ? [...target.roles, code]
+            : target.roles.filter((role) => role !== code),
+        ),
+        updatedAt: new Date().toISOString(),
+      };
+      this.membersByOrganization[organizationId] = members.map((m) =>
+        m === target ? result : m,
+      );
+    }
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: { ...result, roles: byRank(result.roles) } });
   }
 
   /** Like ListMembersHandler (see the class comment). */
