@@ -13,7 +13,10 @@ import {
   OrganizationsApi,
 } from '@freight-platform/api';
 import { AuthSession, OrganizationContext } from '@freight-platform/auth';
-import { Organization } from '@freight-platform/models';
+import {
+  Organization,
+  OrganizationPermissions,
+} from '@freight-platform/models';
 import { AccessControl } from '@freight-platform/permissions';
 import {
   bindBreadcrumbLabel,
@@ -141,6 +144,14 @@ export class OrganizationProfilePage {
       statusNotice: STATUS_NOTICES[organization.status] ?? null,
       isActive:
         organization.id === this.organizationContext.activeOrganization()?.id,
+      // Editing needs ORGANIZATION.UPDATE in this membership and an active
+      // organization (else the API answers 403 / 422). The API decides.
+      canEdit:
+        organization.status === 'ACTIVE' &&
+        this.access.canFor(organization, {
+          organizationPermissions: [OrganizationPermissions.OrganizationUpdate],
+        }),
+      editLink: ['/organizations', organization.id, 'edit'],
       general: [
         {
           label: 'Mã tổ chức',

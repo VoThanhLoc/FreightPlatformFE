@@ -1,0 +1,252 @@
+<fp-ui-page-container
+  [heading]="heading"
+  [description]="organization()?.organizationName ?? ''"
+>
+  @switch (state().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải hồ sơ tổ chức…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không tìm thấy tổ chức"
+    message="Tổ chức không tồn tại hoặc bạn không có quyền truy cập."
+  >
+    <a pButton routerLink="/organizations" [outlined]="true">
+      <span pButtonLabel>Về danh sách tổ chức</span>
+    </a>
+  </fp-ui-empty-state>
+  } @case ('failed') { @if (loadFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được hồ sơ tổ chức"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="reload()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+    <a pButton [routerLink]="profileLink()" [text]="true">
+      <span pButtonLabel>Về hồ sơ tổ chức</span>
+    </a>
+  </fp-ui-error-state>
+  } } @case ('blocked') { @if (blocked(); as blocked) {
+  <fp-ui-empty-state
+    icon="pi pi-ban"
+    [heading]="blocked.heading"
+    [message]="blocked.message"
+  >
+    <a pButton [routerLink]="profileLink()" [outlined]="true">
+      <span pButtonLabel>Về hồ sơ tổ chức</span>
+    </a>
+  </fp-ui-empty-state>
+  } } @case ('editable') { @if (organization(); as organization) {
+  <form
+    class="form"
+    [formGroup]="form"
+    (ngSubmit)="submit()"
+    novalidate
+    [attr.aria-busy]="submitting() ? 'true' : null"
+  >
+    @if (failure(); as failure) {
+    <div class="alert" role="alert">
+      <i class="pi pi-exclamation-circle" aria-hidden="true"></i>
+      <div class="alert-body">
+        <p class="alert-message">{{ failure.message }}</p>
+        @if (failure.error.traceId; as traceId) {
+        <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+        } @if (needsReload()) {
+        <button
+          pButton
+          type="button"
+          [outlined]="true"
+          size="small"
+          (click)="reload()"
+        >
+          <span pButtonLabel>Tải lại hồ sơ</span>
+        </button>
+        } @else if (failure.retryable) {
+        <button
+          pButton
+          type="button"
+          [outlined]="true"
+          size="small"
+          (click)="submit()"
+        >
+          <span pButtonLabel>Thử lại</span>
+        </button>
+        }
+      </div>
+    </div>
+    } @if (saved()) {
+    <p class="status" role="status">
+      <i class="pi pi-check-circle" aria-hidden="true"></i>
+      Đã lưu thay đổi.
+    </p>
+    }
+
+    <section class="section fixed" aria-labelledby="fp-org-edit-fixed">
+      <h2 id="fp-org-edit-fixed">Thông tin không thể thay đổi</h2>
+      <dl class="fixed-fields">
+        <div>
+          <dt>Mã tổ chức</dt>
+          <dd><code>{{ organization.organizationCode }}</code></dd>
+        </div>
+        <div>
+          <dt>Trạng thái</dt>
+          <dd>
+            <fp-ui-status-tag
+              [status]="organization.status"
+              [label]="statusLabel()"
+            />
+          </dd>
+        </div>
+      </dl>
+    </section>
+
+    <fieldset class="section">
+      <legend>Thông tin chung</legend>
+
+      <div class="grid">
+        <div class="field wide">
+          <label [for]="inputId('organizationName')">
+            Tên tổ chức <span class="required" aria-hidden="true">*</span>
+          </label>
+          <input
+            pInputText
+            [id]="inputId('organizationName')"
+            type="text"
+            formControlName="organizationName"
+            autocomplete="organization"
+            required
+            [readonly]="submitting()"
+            [attr.aria-invalid]="!!errorFor('organizationName')"
+            [attr.aria-describedby]="describedBy('organizationName')"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId('organizationName')"
+            [message]="errorFor('organizationName')"
+          />
+        </div>
+
+        <div class="field">
+          <label [for]="inputId('organizationType')">
+            Loại tổ chức <span class="required" aria-hidden="true">*</span>
+          </label>
+          <select
+            class="p-inputtext"
+            [id]="inputId('organizationType')"
+            formControlName="organizationType"
+            required
+            [attr.aria-invalid]="!!errorFor('organizationType')"
+            [attr.aria-describedby]="describedBy('organizationType')"
+            [attr.aria-readonly]="submitting() ? 'true' : null"
+          >
+            <option value="" disabled>Chọn loại tổ chức</option>
+            @for (option of typeOptions; track option.value) {
+            <option [value]="option.value">{{ option.label }}</option>
+            }
+          </select>
+          <fp-ui-field-error
+            [fieldId]="inputId('organizationType')"
+            [message]="errorFor('organizationType')"
+          />
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="section">
+      <legend>
+        Thông tin liên hệ <span class="optional">(không bắt buộc)</span>
+      </legend>
+      <p class="section-hint">Để trống một trường để xóa giá trị hiện có.</p>
+
+      <div class="grid">
+        <div class="field">
+          <label [for]="inputId('taxCode')">Mã số thuế</label>
+          <input
+            pInputText
+            [id]="inputId('taxCode')"
+            type="text"
+            formControlName="taxCode"
+            autocomplete="off"
+            spellcheck="false"
+            [readonly]="submitting()"
+            [attr.aria-invalid]="!!errorFor('taxCode')"
+            [attr.aria-describedby]="describedBy('taxCode')"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId('taxCode')"
+            [message]="errorFor('taxCode')"
+          />
+        </div>
+
+        <div class="field">
+          <label [for]="inputId('email')">E-mail</label>
+          <input
+            pInputText
+            [id]="inputId('email')"
+            type="email"
+            inputmode="email"
+            formControlName="email"
+            autocomplete="email"
+            spellcheck="false"
+            [readonly]="submitting()"
+            [attr.aria-invalid]="!!errorFor('email')"
+            [attr.aria-describedby]="describedBy('email')"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId('email')"
+            [message]="errorFor('email')"
+          />
+        </div>
+
+        <div class="field">
+          <label [for]="inputId('phoneNumber')">Số điện thoại</label>
+          <input
+            pInputText
+            [id]="inputId('phoneNumber')"
+            type="tel"
+            formControlName="phoneNumber"
+            autocomplete="tel"
+            [readonly]="submitting()"
+            [attr.aria-invalid]="!!errorFor('phoneNumber')"
+            [attr.aria-describedby]="describedBy('phoneNumber', true)"
+          />
+          <small class="hint" [id]="inputId('phoneNumber') + '-hint'">
+            Dạng quốc tế, ví dụ +84 901 234 567.
+          </small>
+          <fp-ui-field-error
+            [fieldId]="inputId('phoneNumber')"
+            [message]="errorFor('phoneNumber')"
+          />
+        </div>
+      </div>
+    </fieldset>
+
+    <div class="form-actions">
+      @if (unchanged()) {
+      <small class="no-changes" id="fp-org-edit-no-changes">
+        Chưa có thay đổi nào để lưu.
+      </small>
+      }
+      <a pButton [routerLink]="profileLink()" [text]="true" class="cancel">
+        <span pButtonLabel>{{ unchanged() ? 'Về hồ sơ' : 'Hủy' }}</span>
+      </a>
+      <!-- aria-disabled, not disabled: a focused button keeps focus. -->
+      <button
+        pButton
+        type="submit"
+        class="submit"
+        [attr.aria-disabled]="saveBlocked() ? 'true' : null"
+        [attr.aria-describedby]="unchanged() ? 'fp-org-edit-no-changes' : null"
+      >
+        @if (submitting()) {
+        <i class="pi pi-spin pi-spinner" pButtonIcon aria-hidden="true"></i>
+        }
+        <span pButtonLabel
+          >{{ submitting() ? 'Đang lưu…' : 'Lưu thay đổi' }}</span
+        >
+      </button>
+    </div>
+  </form>
+  } } }
+</fp-ui-page-container>

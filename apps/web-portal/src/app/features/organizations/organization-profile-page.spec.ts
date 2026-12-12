@@ -463,6 +463,71 @@ describe('OrganizationProfilePage', () => {
     });
   });
 
+  describe('edit action', () => {
+    const editLink = () => el().querySelector<HTMLAnchorElement>('a.edit');
+
+    it.each(['OWNER', 'ADMIN'])(
+      'offers Chỉnh sửa to an %s of an active organization',
+      async (role) => {
+        await open();
+        await answer({ ...acme, membership: aMembership([role]) });
+
+        expect(squash(editLink()?.textContent)).toBe('Chỉnh sửa');
+        expect(editLink()?.getAttribute('href')).toBe(
+          '/organizations/org-acme/edit',
+        );
+      },
+    );
+
+    it.each(['MANAGER', 'ACCOUNTANT', 'DISPATCHER', 'DRIVER', 'MEMBER'])(
+      'offers no edit to a %s',
+      async (role) => {
+        await open();
+        await answer({ ...acme, membership: aMembership([role]) });
+        expect(editLink()).toBeNull();
+      },
+    );
+
+    it('decides from the permissions sent, not from role names', async () => {
+      await open();
+      await answer({
+        ...acme,
+        membership: {
+          memberId: 'm1',
+          roles: ['OWNER'],
+          permissions: ['ORGANIZATIONS.ORGANIZATION.READ'],
+        },
+      });
+      expect(editLink()).toBeNull();
+    });
+
+    it.each(['SUSPENDED', 'CLOSED'] as OrganizationStatus[])(
+      'offers no edit for a %s organization, even to its OWNER',
+      async (status) => {
+        await open();
+        await answer({ ...acme, status });
+        expect(editLink()).toBeNull();
+      },
+    );
+
+    it('uses the viewed organization’s membership, not the active one (B1)', async () => {
+      // Active: acme (OWNER). Viewed: globex as a DRIVER.
+      await open('org-globex');
+      await answer(globex);
+      expect(TestBed.inject(OrganizationContext).activeOrganization()?.id).toBe(
+        'org-acme',
+      );
+      expect(editLink()).toBeNull();
+    });
+
+    it('offers no edit while loading or after a failure', async () => {
+      await open();
+      expect(editLink()).toBeNull();
+      await fail(503);
+      expect(editLink()).toBeNull();
+    });
+  });
+
   describe('change of signed-in user', () => {
     it('clears the profile at once on sign-out, before the logout request returns', async () => {
       await open();

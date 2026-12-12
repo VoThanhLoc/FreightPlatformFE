@@ -27,13 +27,28 @@ export default [
       },
       {
         path: ':organizationId',
-        title: 'Hồ sơ tổ chức',
-        // Fallback text: the page shows the organization's name once loaded.
+        // Fallback text: the profile and edit pages show the organization's
+        // name once loaded.
         data: { breadcrumb: 'Hồ sơ tổ chức' },
-        loadComponent: () =>
-          import('./organization-profile-page').then(
-            (m) => m.OrganizationProfilePage,
-          ),
+        children: [
+          {
+            path: '',
+            title: 'Hồ sơ tổ chức',
+            loadComponent: () =>
+              import('./organization-profile-page').then(
+                (m) => m.OrganizationProfilePage,
+              ),
+          },
+          {
+            path: 'edit',
+            title: 'Chỉnh sửa hồ sơ tổ chức',
+            data: { breadcrumb: 'Chỉnh sửa' },
+            loadComponent: () =>
+              import('./organization-edit-page').then(
+                (m) => m.OrganizationEditPage,
+              ),
+          },
+        ],
       },
     ],
   },

@@ -4,8 +4,13 @@
 
 .badges {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--fp-space-2);
   align-items: center;
+}
+
+.edit {
+  margin-left: var(--fp-space-2);
 }
 
 .active-marker {

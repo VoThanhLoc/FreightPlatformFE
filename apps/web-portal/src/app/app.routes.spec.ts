@@ -16,6 +16,7 @@ import {
   signInForTest,
 } from '@freight-platform/auth/testing';
 import {
+  aMembership,
   aPage,
   anOrganization,
   aUser,
@@ -338,6 +339,52 @@ describe('Portal routing', () => {
           'Hồ sơ tổ chức | FreightPlatform Portal',
         );
         expect(text('aside a.active')).toBe('Organizations');
+      });
+
+      it('lazy-loads the edit form from the profile’s Edit action, under the profile in the breadcrumb', async () => {
+        const owned = { ...acme, membership: aMembership(['OWNER']) };
+        await signInAndOpen('/organizations/org-acme', [owned]);
+        const backend = TestBed.inject(HttpTestingController);
+        const answerProfile = async () => {
+          let request;
+          for (let tick = 0; tick < 50 && !request; tick++) {
+            [request] = backend.match('/api/organizations/org-acme');
+            await new Promise((resolve) => setTimeout(resolve));
+          }
+          expect(request?.request.method).toBe('GET');
+          request?.flush(owned);
+          await new Promise((resolve) => setTimeout(resolve));
+          await harness.fixture.whenStable();
+          harness.detectChanges();
+        };
+        await answerProfile();
+
+        const edit = page().querySelector<HTMLAnchorElement>('a.edit');
+        expect(edit?.getAttribute('href')).toBe('/organizations/org-acme/edit');
+        edit?.click();
+        await harness.fixture.whenStable();
+        // The edit page loads the latest profile itself.
+        await answerProfile();
+
+        expect(TestBed.inject(Router).url).toBe('/organizations/org-acme/edit');
+        expect(text('main h1')).toBe('Chỉnh sửa hồ sơ tổ chức');
+        const crumbs = Array.from(
+          page().querySelectorAll<HTMLElement>(
+            'fp-ui-breadcrumb .crumb:not(.home)',
+          ),
+        );
+        expect(crumbs.map((item) => item.textContent?.trim())).toEqual([
+          'Tổ chức',
+          'Acme Logistics',
+          'Chỉnh sửa',
+        ]);
+        expect(crumbs[1].getAttribute('href')).toBe('/organizations/org-acme');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          'Chỉnh sửa hồ sơ tổ chức | FreightPlatform Portal',
+        );
+        expect(
+          page().querySelector('fp-organization-edit-page form'),
+        ).not.toBeNull();
       });
 
       it('drops the organization name from the breadcrumb when the user changes', async () => {

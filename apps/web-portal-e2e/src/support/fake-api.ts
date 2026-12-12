@@ -32,8 +32,17 @@ export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
  * - creates organizations (`POST /api/organizations`) with the API's code,
  *   name and type checks and its unique code (409
  *   `Organization.CodeAlreadyExists`); the creator becomes OWNER and the new
- *   organization is listed for them afterwards. Its own checks are written
- *   independently of the app's, so they cannot agree with it by construction.
+ *   organization is listed for them afterwards.
+ * - updates a profile (`PUT /api/organizations/{id}`) with the API's order of
+ *   checks: 401 without a known token, 404 for a non-member, 403 without
+ *   ORGANIZATION.UPDATE, 422 `Organization.NotActive`, then the first invalid
+ *   field (type, name, tax code, e-mail, phone; name, tax code and phone
+ *   are normalized as the API does, the e-mail check is simpler). Only a request that passes them all meets an `updateFailures`
+ *   entry. A successful update replaces all five fields, and the updated
+ *   organization is what every member who can access it then reads.
+ *
+ * Its own checks are written independently of the app's, so they cannot
+ * agree with it by construction.
  * It records what the application sent and the tokens it issued.
  */
 export class FakeApi {
@@ -68,6 +77,22 @@ export class FakeApi {
   readonly profileFailures: number[] = [];
   /** Id of each `GET /api/organizations/{id}` received, in order. */
   readonly profileRequests: string[] = [];
+  /**
+   * Answers for the next `PUT /api/organizations/{id}` requests that pass
+   * every check (401, 404, 403, 422, 400 come first, as in the API), one each
+   * (e.g. 409 `Organization.ConcurrentModification`). Without `applied` the
+   * organization is left unchanged; with `applied` the update IS made first
+   * (a lost or failed answer after the commit).
+   */
+  readonly updateFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Body of each `PUT /api/organizations/{id}` received, in order. */
+  readonly updateBodies: Record<string, unknown>[] = [];
+  /** Profile changes made through the API, by organization id. */
+  private readonly edits = new Map<string, Partial<Organization>>();
   /** Body of each `POST /api/organizations` received, in order. */
   readonly createBodies: Record<string, unknown>[] = [];
   /** Organizations created through the API, with their creator. */
@@ -197,6 +222,9 @@ export class FakeApi {
     if (profile && request.method() === 'GET') {
       return this.getOrganization(route, decodeURIComponent(profile[1]));
     }
+    if (profile && request.method() === 'PUT') {
+      return this.updateOrganization(route, decodeURIComponent(profile[1]));
+    }
     return problem(route, 404);
   }
 
@@ -223,14 +251,95 @@ export class FakeApi {
       : problem(route, 404, 'Organization.NotFound');
   }
 
-  /** The organizations `owner` is an active member of. */
+  /** The organizations `owner` is an active member of, with their latest profile. */
   private organizationsOf(owner: string): readonly Organization[] {
     return [
       ...(this.organizationsByUser[owner] ?? this.organizations),
       ...this.created
         .filter((entry) => entry.owner === owner)
         .map((entry) => entry.organization),
-    ];
+    ].map((o) => ({ ...o, ...this.edits.get(o.id) }));
+  }
+
+  /** Like UpdateOrganizationHandler (see the class comment). */
+  private updateOrganization(route: Route, organizationId: string) {
+    const request = route.request();
+    const body = (request.postDataJSON() ?? {}) as Record<string, unknown>;
+    this.updateBodies.push(body);
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const organization = this.organizationsOf(owner).find(
+      (o) => o.id === organizationId,
+    );
+    if (!organization) {
+      return problem(route, 404, 'Organization.NotFound');
+    }
+    if (
+      !organization.membership.permissions.includes(
+        'ORGANIZATIONS.ORGANIZATION.UPDATE',
+      )
+    ) {
+      return problem(route, 403, 'Organization.Forbidden');
+    }
+    if (organization.status !== 'ACTIVE') {
+      return problem(route, 422, 'Organization.NotActive');
+    }
+    const text = (key: string) =>
+      typeof body[key] === 'string' ? (body[key] as string) : '';
+    const optional = (key: string) => text(key).trim() || null;
+    const type = text('organizationType').trim().toUpperCase();
+    if (!(OrganizationTypes as readonly string[]).includes(type)) {
+      return problem(route, 400, 'Organization.TypeInvalid');
+    }
+    const name = text('organizationName').trim().replace(/\s+/g, ' ');
+    if (name.length < 2 || name.length > 200) {
+      return problem(route, 400, 'Organization.NameInvalid');
+    }
+    const taxCode =
+      optional('taxCode')?.replace(/\s/g, '').toUpperCase() ?? null;
+    if (taxCode !== null && !/^[A-Z0-9-]{5,20}$/.test(taxCode)) {
+      return problem(route, 400, 'Organization.TaxCodeInvalid');
+    }
+    const email = optional('email')?.toLowerCase() ?? null;
+    if (email !== null && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return problem(route, 400, 'Organization.EmailInvalid');
+    }
+    // Like NormalizePhoneNumber: raw input over 32 characters is refused;
+    // spaces, dashes, dots and parentheses go; a leading 00 becomes +; E.164.
+    const rawPhone = optional('phoneNumber');
+    const phoneNumber =
+      rawPhone === null
+        ? null
+        : rawPhone.replace(/[ \-.()]/g, '').replace(/^00/, '+');
+    if (
+      rawPhone !== null &&
+      (text('phoneNumber').length > 32 ||
+        !/^\+[1-9]\d{7,14}$/.test(phoneNumber ?? ''))
+    ) {
+      return problem(route, 400, 'Organization.PhoneNumberInvalid');
+    }
+    // Passed every check: an injected answer applies only now.
+    const failure = this.updateFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    // Every field is replaced: what was not sent is cleared.
+    this.edits.set(organizationId, {
+      organizationName: name,
+      organizationType: type as Organization['organizationType'],
+      taxCode,
+      email,
+      phoneNumber,
+      updatedAt: '2026-12-12T09:00:00+00:00',
+    });
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({
+      json: this.organizationsOf(owner).find((o) => o.id === organizationId),
+    });
   }
 
   /** Like CreateOrganizationHandler, for the checks the E2E tests exercise. */

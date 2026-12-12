@@ -5,6 +5,12 @@
     <span class="active-marker">Đang làm việc</span>
     }
     <fp-ui-status-tag [status]="view.status" [label]="view.statusLabel" />
+    @if (view.canEdit) {
+    <a pButton [routerLink]="view.editLink" size="small" class="edit">
+      <i class="pi pi-pencil" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Chỉnh sửa</span>
+    </a>
+    }
   </div>
   } @switch (state().kind) { @case ('loading') {
   <fp-ui-loading-state message="Đang tải hồ sơ tổ chức…" />
