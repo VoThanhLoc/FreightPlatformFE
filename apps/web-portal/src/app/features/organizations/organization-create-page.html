@@ -1,0 +1,215 @@
+<fp-ui-page-container
+  heading="Tạo tổ chức"
+  description="Bạn sẽ là chủ sở hữu của tổ chức mới."
+>
+  <form
+    class="form"
+    [formGroup]="form"
+    (ngSubmit)="submit()"
+    novalidate
+    [attr.aria-busy]="submitting() || created() ? 'true' : null"
+  >
+    @if (failure(); as failure) {
+    <div class="alert" role="alert">
+      <i class="pi pi-exclamation-circle" aria-hidden="true"></i>
+      <div class="alert-body">
+        <p class="alert-message">{{ failure.message }}</p>
+        @if (failure.error.traceId; as traceId) {
+        <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+        } @if (failure.retryable) {
+        <button
+          pButton
+          type="button"
+          [outlined]="true"
+          size="small"
+          (click)="submit()"
+        >
+          <span pButtonLabel>Thử lại</span>
+        </button>
+        } @if (checkList()) {
+        <a
+          pButton
+          routerLink="/organizations"
+          [outlined]="true"
+          size="small"
+          class="check-list"
+        >
+          <span pButtonLabel>Xem danh sách tổ chức</span>
+        </a>
+        }
+      </div>
+    </div>
+    } @if (created()) {
+    <p class="status" role="status">
+      <i class="pi pi-check-circle" aria-hidden="true"></i>
+      Đã tạo tổ chức. Đang mở hồ sơ…
+    </p>
+    }
+
+    <fieldset class="section">
+      <legend>Thông tin chung</legend>
+
+      <div class="grid">
+        <div class="field wide">
+          <label [for]="inputId('organizationName')">
+            Tên tổ chức <span class="required" aria-hidden="true">*</span>
+          </label>
+          <input
+            pInputText
+            [id]="inputId('organizationName')"
+            type="text"
+            formControlName="organizationName"
+            autocomplete="organization"
+            required
+            [readonly]="submitting() || created()"
+            [attr.aria-invalid]="!!errorFor('organizationName')"
+            [attr.aria-describedby]="describedBy('organizationName')"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId('organizationName')"
+            [message]="errorFor('organizationName')"
+          />
+        </div>
+
+        <div class="field">
+          <label [for]="inputId('organizationCode')">
+            Mã tổ chức <span class="required" aria-hidden="true">*</span>
+          </label>
+          <input
+            pInputText
+            [id]="inputId('organizationCode')"
+            type="text"
+            formControlName="organizationCode"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            required
+            [readonly]="submitting() || created()"
+            [attr.aria-invalid]="!!errorFor('organizationCode')"
+            [attr.aria-describedby]="describedBy('organizationCode', true)"
+          />
+          <small class="hint" [id]="inputId('organizationCode') + '-hint'">
+            3–32 ký tự: chữ, số và dấu gạch ngang, ví dụ ACME-LOGISTICS. Mã được
+            viết hoa và không thể đổi sau khi tạo.
+          </small>
+          <fp-ui-field-error
+            [fieldId]="inputId('organizationCode')"
+            [message]="errorFor('organizationCode')"
+          />
+        </div>
+
+        <div class="field">
+          <label [for]="inputId('organizationType')">
+            Loại tổ chức <span class="required" aria-hidden="true">*</span>
+          </label>
+          <select
+            class="p-inputtext"
+            [id]="inputId('organizationType')"
+            formControlName="organizationType"
+            required
+            [attr.aria-invalid]="!!errorFor('organizationType')"
+            [attr.aria-describedby]="describedBy('organizationType')"
+            [attr.aria-readonly]="submitting() || created() ? 'true' : null"
+          >
+            <option value="" disabled>Chọn loại tổ chức</option>
+            @for (option of typeOptions; track option.value) {
+            <option [value]="option.value">{{ option.label }}</option>
+            }
+          </select>
+          <fp-ui-field-error
+            [fieldId]="inputId('organizationType')"
+            [message]="errorFor('organizationType')"
+          />
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="section">
+      <legend>
+        Thông tin liên hệ <span class="optional">(không bắt buộc)</span>
+      </legend>
+
+      <div class="grid">
+        <div class="field">
+          <label [for]="inputId('taxCode')">Mã số thuế</label>
+          <input
+            pInputText
+            [id]="inputId('taxCode')"
+            type="text"
+            formControlName="taxCode"
+            autocomplete="off"
+            spellcheck="false"
+            [readonly]="submitting() || created()"
+            [attr.aria-invalid]="!!errorFor('taxCode')"
+            [attr.aria-describedby]="describedBy('taxCode')"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId('taxCode')"
+            [message]="errorFor('taxCode')"
+          />
+        </div>
+
+        <div class="field">
+          <label [for]="inputId('email')">E-mail</label>
+          <input
+            pInputText
+            [id]="inputId('email')"
+            type="email"
+            inputmode="email"
+            formControlName="email"
+            autocomplete="email"
+            spellcheck="false"
+            [readonly]="submitting() || created()"
+            [attr.aria-invalid]="!!errorFor('email')"
+            [attr.aria-describedby]="describedBy('email')"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId('email')"
+            [message]="errorFor('email')"
+          />
+        </div>
+
+        <div class="field">
+          <label [for]="inputId('phoneNumber')">Số điện thoại</label>
+          <input
+            pInputText
+            [id]="inputId('phoneNumber')"
+            type="tel"
+            formControlName="phoneNumber"
+            autocomplete="tel"
+            [readonly]="submitting() || created()"
+            [attr.aria-invalid]="!!errorFor('phoneNumber')"
+            [attr.aria-describedby]="describedBy('phoneNumber', true)"
+          />
+          <small class="hint" [id]="inputId('phoneNumber') + '-hint'">
+            Dạng quốc tế, ví dụ +84 901 234 567.
+          </small>
+          <fp-ui-field-error
+            [fieldId]="inputId('phoneNumber')"
+            [message]="errorFor('phoneNumber')"
+          />
+        </div>
+      </div>
+    </fieldset>
+
+    <div class="form-actions">
+      <a pButton routerLink="/organizations" [text]="true" class="cancel">
+        <span pButtonLabel>Hủy</span>
+      </a>
+      <!-- aria-disabled, not disabled: a focused button keeps focus. -->
+      <button
+        pButton
+        type="submit"
+        class="submit"
+        [attr.aria-disabled]="submitting() || created() ? 'true' : null"
+      >
+        @if (submitting()) {
+        <i class="pi pi-spin pi-spinner" pButtonIcon aria-hidden="true"></i>
+        }
+        <span pButtonLabel
+          >{{ submitting() ? 'Đang tạo…' : 'Tạo tổ chức' }}</span
+        >
+      </button>
+    </div>
+  </form>
+</fp-ui-page-container>

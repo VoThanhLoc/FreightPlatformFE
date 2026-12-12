@@ -293,7 +293,7 @@ describe('Portal routing', () => {
         ).toBeNull();
       });
 
-      it('nests the create placeholder under the list in the breadcrumb', async () => {
+      it('lazy-loads the create form under the list in the breadcrumb', async () => {
         await signInAndOpen('/organizations/new');
 
         const trail = Array.from(
@@ -301,6 +301,12 @@ describe('Portal routing', () => {
         ).map((item) => item.textContent?.trim());
         expect(trail).toEqual(['Tổ chức', 'Tạo tổ chức']);
         expect(text('main h1')).toBe('Tạo tổ chức');
+        expect(
+          page().querySelector('fp-organization-create-page form'),
+        ).not.toBeNull();
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          'Tạo tổ chức | FreightPlatform Portal',
+        );
         expect(text('aside a.active')).toBe('Organizations');
       });
 

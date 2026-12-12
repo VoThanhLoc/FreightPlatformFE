@@ -16,14 +16,18 @@ export default [
             (m) => m.OrganizationListPage,
           ),
       },
-      // Placeholders until M2 steps 2 (create) and 3 (profile), so the list's
-      // links lead somewhere honest instead of "Page not found".
+      // Before ':organizationId', so "new" is never taken for an id.
       {
         path: 'new',
         title: 'Tạo tổ chức',
-        data: { breadcrumb: 'Tạo tổ chức', heading: 'Tạo tổ chức' },
-        component: FeaturePlaceholderPage,
+        data: { breadcrumb: 'Tạo tổ chức' },
+        loadComponent: () =>
+          import('./organization-create-page').then(
+            (m) => m.OrganizationCreatePage,
+          ),
       },
+      // A placeholder until M2 step 3 (profile), so the list's links and a
+      // created organization lead somewhere honest instead of "Page not found".
       {
         path: ':organizationId',
         title: 'Hồ sơ tổ chức',

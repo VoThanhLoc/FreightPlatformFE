@@ -4,7 +4,11 @@ import {
   type Organization,
   type UserAccount,
 } from '@freight-platform/models';
-import { aPage, someTokens } from '@freight-platform/models/testing';
+import {
+  aMembership,
+  aPage,
+  someTokens,
+} from '@freight-platform/models/testing';
 
 /** The Development cookie of FreightPlatformBE (`appsettings.Development.json`). */
 export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
@@ -23,6 +27,11 @@ export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
  * - answers `GET /api/organizations` for the user the access token was
  *   issued to (`organizationsByUser`, else `organizations`), applying the
  *   `type` filter and `page`/`pageSize` paging like the API;
+ * - creates organizations (`POST /api/organizations`) with the API's code,
+ *   name and type checks and its unique code (409
+ *   `Organization.CodeAlreadyExists`); the creator becomes OWNER and the new
+ *   organization is listed for them afterwards. Its own checks are written
+ *   independently of the app's, so they cannot agree with it by construction.
  * It records what the application sent and the tokens it issued.
  */
 export class FakeApi {
@@ -45,6 +54,19 @@ export class FakeApi {
    * which of the two is sent first.
    */
   readonly listFailures: number[] = [];
+  /** Statuses to answer the next `POST /api/organizations` requests with, one each. */
+  readonly createFailures: number[] = [];
+  /**
+   * Statuses to answer the next successful creations with, one each: the
+   * organization IS created, but the answer is that status (a lost response
+   * or a failure after the commit).
+   */
+  readonly createdButFailed: number[] = [];
+  /** Body of each `POST /api/organizations` received, in order. */
+  readonly createBodies: Record<string, unknown>[] = [];
+  /** Organizations created through the API, with their creator. */
+  private readonly created: { owner: string; organization: Organization }[] =
+    [];
   /** Query string of each `GET /api/organizations` answered, in order. */
   readonly organizationListQueries: string[] = [];
   private currentRefreshToken: string | null = null;
@@ -118,6 +140,9 @@ export class FakeApi {
       if (this.revokeSession) {
         return route.fulfill({ status: 401 });
       }
+      if (request.method() === 'POST') {
+        return this.createOrganization(route);
+      }
       const url = new URL(request.url());
       const isMemberships = url.searchParams.get('pageSize') === '100';
       const failure = isMemberships ? undefined : this.listFailures.shift();
@@ -125,8 +150,12 @@ export class FakeApi {
         return problem(route, failure);
       }
       const owner = this.ownerOf(request.headers()['authorization']);
-      const all =
-        (owner && this.organizationsByUser[owner]) || this.organizations;
+      const all = [
+        ...((owner && this.organizationsByUser[owner]) || this.organizations),
+        ...this.created
+          .filter((entry) => entry.owner === owner)
+          .map((entry) => entry.organization),
+      ];
       // Like ListMyOrganizationsHandler: an optional type filter (trimmed,
       // case-insensitive, 400 Organization.TypeInvalid when unknown), then
       // PageRequest (page 1..100000, page size 1..100, default 20), sorted by
@@ -164,6 +193,67 @@ export class FakeApi {
       });
     }
     return problem(route, 404);
+  }
+
+  /** Like CreateOrganizationHandler, for the checks the E2E tests exercise. */
+  private createOrganization(route: Route) {
+    const request = route.request();
+    const body = (request.postDataJSON() ?? {}) as Record<string, unknown>;
+    this.createBodies.push(body);
+    const failure = this.createFailures.shift();
+    if (failure) {
+      return problem(route, failure);
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const text = (key: string) =>
+      typeof body[key] === 'string' ? (body[key] as string) : '';
+    const code = text('organizationCode').trim().toUpperCase();
+    if (
+      code.length < 3 ||
+      code.length > 32 ||
+      !/^[A-Z0-9]+(-[A-Z0-9]+)*$/.test(code)
+    ) {
+      return problem(route, 400, 'Organization.CodeInvalid');
+    }
+    const type = text('organizationType').trim().toUpperCase();
+    if (!(OrganizationTypes as readonly string[]).includes(type)) {
+      return problem(route, 400, 'Organization.TypeInvalid');
+    }
+    const name = text('organizationName').trim().replace(/\s+/g, ' ');
+    if (name.length < 2 || name.length > 200) {
+      return problem(route, 400, 'Organization.NameInvalid');
+    }
+    const taken = [
+      ...this.organizations,
+      ...Object.values(this.organizationsByUser).flat(),
+      ...this.created.map((entry) => entry.organization),
+    ].some((o) => o.organizationCode === code);
+    if (taken) {
+      return problem(route, 409, 'Organization.CodeAlreadyExists');
+    }
+    const now = '2026-12-12T08:00:00+00:00';
+    const organization: Organization = {
+      id: `0193a8c0-0000-7000-8000-${String(this.created.length + 1).padStart(12, 'e')}`,
+      organizationCode: code,
+      organizationName: name,
+      organizationType: type as Organization['organizationType'],
+      taxCode: text('taxCode') || null,
+      email: text('email') || null,
+      phoneNumber: text('phoneNumber') || null,
+      status: 'ACTIVE',
+      createdAt: now,
+      updatedAt: now,
+      membership: aMembership(['OWNER']),
+    };
+    this.created.push({ owner, organization });
+    const lost = this.createdButFailed.shift();
+    if (lost) {
+      return problem(route, lost);
+    }
+    return route.fulfill({ status: 201, json: organization });
   }
 
   private async issueTokens(page: Page, route: Route) {
