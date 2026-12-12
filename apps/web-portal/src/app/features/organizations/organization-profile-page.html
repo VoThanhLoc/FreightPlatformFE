@@ -38,8 +38,10 @@
       <span pButtonLabel>Về danh sách tổ chức</span>
     </a>
   </fp-ui-error-state>
-  } } @case ('loaded') { @if (view(); as view) { @if (view.statusNotice; as
-  notice) {
+  } } @case ('loaded') { @if (view(); as view) { @if (organization(); as
+  organization) {
+  <fp-organization-tabs [organization]="organization" />
+  } @if (view.statusNotice; as notice) {
   <p class="notice" [attr.data-status]="view.status">
     <i class="pi pi-info-circle" aria-hidden="true"></i>{{ notice }}
   </p>

@@ -1,4 +1,8 @@
-import { OrganizationStatus, OrganizationType } from '@freight-platform/models';
+import {
+  OrganizationMemberStatus,
+  OrganizationStatus,
+  OrganizationType,
+} from '@freight-platform/models';
 
 /**
  * Vietnamese display text for the Organizations API codes. Display only: access
@@ -19,6 +23,15 @@ export const ORGANIZATION_STATUS_LABELS: Readonly<
   ACTIVE: 'Đang hoạt động',
   SUSPENDED: 'Tạm ngưng',
   CLOSED: 'Đã đóng',
+};
+
+/** Member statuses (`OrganizationMemberStatus`). */
+export const MEMBER_STATUS_LABELS: Readonly<
+  Record<OrganizationMemberStatus, string>
+> = {
+  ACTIVE: 'Đang hoạt động',
+  SUSPENDED: 'Tạm ngưng',
+  REMOVED: 'Đã rời tổ chức',
 };
 
 /** Names of the backend's default roles (`OrganizationRole.CreateDefault`). */

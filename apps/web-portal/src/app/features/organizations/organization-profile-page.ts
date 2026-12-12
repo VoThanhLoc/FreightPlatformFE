@@ -46,6 +46,7 @@ import {
   ORGANIZATION_STATUS_LABELS,
   ORGANIZATION_TYPE_LABELS,
 } from './organization-labels';
+import { OrganizationTabs } from './organization-tabs';
 
 /** Static heading while the organization is not (yet) known. */
 export const PROFILE_HEADING = 'Hồ sơ tổ chức';
@@ -102,6 +103,7 @@ interface ProfileField {
     EmptyState,
     ErrorState,
     LoadingState,
+    OrganizationTabs,
     PageContainer,
     RouterLink,
     StatusTag,

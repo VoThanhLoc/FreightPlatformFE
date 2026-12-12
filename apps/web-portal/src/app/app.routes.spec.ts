@@ -387,6 +387,54 @@ describe('Portal routing', () => {
         ).not.toBeNull();
       });
 
+      it('lazy-loads the members from the profile’s tab, under the profile in the breadcrumb', async () => {
+        const owned = { ...acme, membership: aMembership(['OWNER']) };
+        await signInAndOpen('/organizations/org-acme', [owned]);
+        const backend = TestBed.inject(HttpTestingController);
+        const answer = async (url: string, body: object) => {
+          let request;
+          for (let tick = 0; tick < 50 && !request; tick++) {
+            [request] = backend.match((r) => r.url === url);
+            await new Promise((resolve) => setTimeout(resolve));
+          }
+          expect(request?.request.method).toBe('GET');
+          request?.flush(body);
+          await new Promise((resolve) => setTimeout(resolve));
+          await harness.fixture.whenStable();
+          harness.detectChanges();
+        };
+        await answer('/api/organizations/org-acme', owned);
+
+        const tab = Array.from(
+          page().querySelectorAll<HTMLAnchorElement>('fp-organization-tabs a'),
+        ).find((a) => a.textContent?.trim() === 'Thành viên');
+        expect(tab?.getAttribute('href')).toBe(
+          '/organizations/org-acme/members',
+        );
+        tab?.click();
+        await harness.fixture.whenStable();
+        // The members page reads the profile (permissions), then the list.
+        await answer('/api/organizations/org-acme', owned);
+        await answer('/api/organizations/org-acme/members', aPage([]));
+
+        expect(TestBed.inject(Router).url).toBe(
+          '/organizations/org-acme/members',
+        );
+        expect(
+          Array.from(
+            page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+          ).map((item) => item.textContent?.trim()),
+        ).toEqual(['Tổ chức', 'Acme Logistics', 'Thành viên']);
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          'Thành viên tổ chức | FreightPlatform Portal',
+        );
+        expect(
+          page()
+            .querySelector('fp-organization-tabs a[aria-current="page"]')
+            ?.textContent?.trim(),
+        ).toBe('Thành viên');
+      });
+
       it('drops the organization name from the breadcrumb when the user changes', async () => {
         await signInAndOpen('/organizations/org-acme');
         const backend = TestBed.inject(HttpTestingController);

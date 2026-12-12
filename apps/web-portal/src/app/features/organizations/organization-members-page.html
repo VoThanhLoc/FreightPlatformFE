@@ -1,0 +1,212 @@
+<fp-ui-page-container [heading]="heading()">
+  @switch (profile().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải thông tin tổ chức…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không tìm thấy tổ chức"
+    message="Tổ chức không tồn tại hoặc bạn không còn quyền truy cập."
+  >
+    <a pButton routerLink="/organizations" [outlined]="true">
+      <span pButtonLabel>Về danh sách tổ chức</span>
+    </a>
+  </fp-ui-empty-state>
+  } @case ('failed') { @if (profileFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được thông tin tổ chức"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retryProfile()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } } @case ('loaded') { @if (organization(); as organization) {
+  <fp-organization-tabs [organization]="organization" />
+
+  @if (denied()) {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Bạn không có quyền xem thành viên"
+    message="Chỉ thành viên có quyền xem thành viên mới xem được danh sách này."
+  >
+    <a
+      pButton
+      [routerLink]="['/organizations', organization.id]"
+      [outlined]="true"
+    >
+      <span pButtonLabel>Về hồ sơ tổ chức</span>
+    </a>
+  </fp-ui-empty-state>
+  } @else {
+  <div class="toolbar">
+    <div class="filters">
+      <label class="filter" for="fp-member-status">
+        <span>Trạng thái</span>
+        <select
+          id="fp-member-status"
+          class="p-inputtext"
+          (change)="changeStatus($event)"
+        >
+          <option value="" [selected]="!filter().status">Hiện tại</option>
+          @for (option of statusOptions; track option.value) {
+          <option
+            [value]="option.value"
+            [selected]="option.value === filter().status"
+          >
+            {{ option.label }}
+          </option>
+          }
+        </select>
+      </label>
+      <label class="filter" for="fp-member-role">
+        <span>Vai trò</span>
+        <select
+          id="fp-member-role"
+          class="p-inputtext"
+          (change)="changeRole($event)"
+        >
+          <option value="" [selected]="!filter().role">Tất cả vai trò</option>
+          @for (option of roleOptions; track option.value) {
+          <option
+            [value]="option.value"
+            [selected]="option.value === filter().role"
+          >
+            {{ option.label }}
+          </option>
+          }
+        </select>
+      </label>
+    </div>
+    @if (result(); as result) { @if (result.totalCount > 0) {
+    <p class="summary" aria-live="polite">{{ result.totalCount }} thành viên</p>
+    } }
+  </div>
+
+  @if (membersFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được danh sách thành viên"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retryMembers()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    } @if (failure.kind === 'validation' && filtered()) {
+    <button pButton type="button" [text]="true" (click)="clearFilters()">
+      <span pButtonLabel>Xóa bộ lọc</span>
+    </button>
+    }
+  </fp-ui-error-state>
+  } @else if (result(); as result) {
+  <div class="results" [attr.aria-busy]="busy() ? 'true' : null">
+    @if (pastLastPage()) {
+    <fp-ui-empty-state
+      icon="pi pi-search"
+      heading="Trang này không có thành viên nào"
+      message="Danh sách có thể đã thay đổi."
+    >
+      <button pButton type="button" [outlined]="true" (click)="goToPage(1)">
+        <span pButtonLabel>Về trang đầu</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else if (rows().length === 0) { @if (filtered()) {
+    <fp-ui-empty-state
+      icon="pi pi-filter-slash"
+      heading="Không có thành viên phù hợp"
+      message="Không có thành viên nào khớp với bộ lọc đã chọn."
+    >
+      <button pButton type="button" [outlined]="true" (click)="clearFilters()">
+        <span pButtonLabel>Xóa bộ lọc</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else {
+    <fp-ui-empty-state
+      icon="pi pi-users"
+      heading="Chưa có thành viên nào"
+      message="Tổ chức hiện không có thành viên đang hoạt động hoặc tạm ngưng."
+    />
+    } } @else {
+    <table class="members">
+      <caption class="visually-hidden">
+        Danh sách thành viên
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col">Họ tên</th>
+          <th scope="col">Vai trò</th>
+          <th scope="col">Trạng thái</th>
+          <th scope="col">Ngày tham gia</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (row of rows(); track row.member.id) {
+        <tr [attr.data-member-id]="row.member.id">
+          <td class="name" data-label="Họ tên">
+            <span class="member-name" [class.unknown]="row.unknownName">
+              {{ row.name }}
+            </span>
+            @if (row.isMe) {
+            <span class="me-marker">Bạn</span>
+            }
+          </td>
+          <td data-label="Vai trò">
+            @if (row.roleLabels.length) {
+            <ul class="roles">
+              @for (role of row.roleLabels; track $index) {
+              <li class="role">{{ role }}</li>
+              }
+            </ul>
+            } @else {
+            <span class="no-role">—</span>
+            }
+          </td>
+          <td class="status" data-label="Trạng thái">
+            <fp-ui-status-tag
+              [status]="row.member.status"
+              [label]="row.statusLabel"
+            />
+          </td>
+          <td class="joined" data-label="Ngày tham gia">
+            <time [attr.datetime]="row.member.joinedAt">{{ row.joined }}</time>
+          </td>
+        </tr>
+        }
+      </tbody>
+    </table>
+
+    @if (result.totalPages > 1) {
+    <nav class="pager" aria-label="Phân trang">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="busy() || result.page <= 1 ? 'true' : null"
+        (click)="result.page > 1 && goToPage(result.page - 1)"
+      >
+        <i class="pi pi-angle-left" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Trang trước</span>
+      </button>
+      <span class="page-info" aria-current="page">
+        Trang {{ result.page }} / {{ result.totalPages }}
+      </span>
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="
+        busy() || result.page >= result.totalPages ? 'true' : null
+      "
+        (click)="result.page < result.totalPages && goToPage(result.page + 1)"
+      >
+        <span pButtonLabel>Trang sau</span>
+        <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+      </button>
+    </nav>
+    } }
+  </div>
+  } @else if (members().kind === 'loading') {
+  <fp-ui-loading-state message="Đang tải danh sách thành viên…" />
+  } } } } }
+</fp-ui-page-container>

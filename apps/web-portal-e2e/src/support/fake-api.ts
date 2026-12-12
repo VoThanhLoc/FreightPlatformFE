@@ -1,7 +1,10 @@
 import type { Page, Route } from '@playwright/test';
 import {
+  OrganizationMemberStatuses,
+  OrganizationRoles,
   OrganizationTypes,
   type Organization,
+  type OrganizationMember,
   type UserAccount,
 } from '@freight-platform/models';
 import {
@@ -40,6 +43,13 @@ export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
  *   are normalized as the API does, the e-mail check is simpler). Only a request that passes them all meets an `updateFailures`
  *   entry. A successful update replaces all five fields, and the updated
  *   organization is what every member who can access it then reads.
+ * - lists members (`GET /api/organizations/{id}/members`) like
+ *   ListMembersHandler: 401, 404 for a non-member, 403 without MEMBER.READ,
+ *   400 for an unknown status (`OrganizationMember.StatusInvalid`) or role
+ *   (`OrganizationRole.Unknown`) or bad paging (`Paging.Invalid`); then
+ *   current members (not REMOVED) unless a status is given, the role filter,
+ *   joined date then id order, and the page. Members come from
+ *   `membersByOrganization`.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -91,6 +101,18 @@ export class FakeApi {
   }[] = [];
   /** Body of each `PUT /api/organizations/{id}` received, in order. */
   readonly updateBodies: Record<string, unknown>[] = [];
+  /** The members of each organization, by organization id (any order). */
+  readonly membersByOrganization: Record<
+    string,
+    readonly OrganizationMember[]
+  > = {};
+  /**
+   * Answers for the next members requests that pass every check (401, 404,
+   * 403, 400 come first, as in the API), one each, instead of the list.
+   */
+  readonly memberFailures: { status: number; errorCode?: string }[] = [];
+  /** Query string of each members request received, in order. */
+  readonly memberListQueries: string[] = [];
   /** Profile changes made through the API, by organization id. */
   private readonly edits = new Map<string, Partial<Organization>>();
   /** Body of each `POST /api/organizations` received, in order. */
@@ -218,6 +240,10 @@ export class FakeApi {
         ),
       });
     }
+    const members = /^\/api\/organizations\/([^/]+)\/members$/.exec(path);
+    if (members && request.method() === 'GET') {
+      return this.listMembers(route, decodeURIComponent(members[1]));
+    }
     const profile = /^\/api\/organizations\/([^/]+)$/.exec(path);
     if (profile && request.method() === 'GET') {
       return this.getOrganization(route, decodeURIComponent(profile[1]));
@@ -259,6 +285,71 @@ export class FakeApi {
         .filter((entry) => entry.owner === owner)
         .map((entry) => entry.organization),
     ].map((o) => ({ ...o, ...this.edits.get(o.id) }));
+  }
+
+  /** Like ListMembersHandler (see the class comment). */
+  private listMembers(route: Route, organizationId: string) {
+    const request = route.request();
+    const url = new URL(request.url());
+    this.memberListQueries.push(url.search);
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const organization = this.organizationsOf(owner).find(
+      (o) => o.id === organizationId,
+    );
+    if (!organization) {
+      return problem(route, 404, 'Organization.NotFound');
+    }
+    if (
+      !organization.membership.permissions.includes('ORGANIZATIONS.MEMBER.READ')
+    ) {
+      return problem(route, 403, 'Organization.Forbidden');
+    }
+    const status = url.searchParams.get('status')?.trim().toUpperCase() || null;
+    if (
+      status &&
+      !(OrganizationMemberStatuses as readonly string[]).includes(status)
+    ) {
+      return problem(route, 400, 'OrganizationMember.StatusInvalid');
+    }
+    const role = url.searchParams.get('role')?.trim().toUpperCase() || null;
+    if (
+      role &&
+      !(Object.values(OrganizationRoles) as string[]).includes(role)
+    ) {
+      return problem(route, 400, 'OrganizationRole.Unknown');
+    }
+    const page = Number(url.searchParams.get('page') ?? 1);
+    const pageSize = Number(url.searchParams.get('pageSize') ?? 20);
+    if (
+      !(Number.isInteger(page) && page >= 1 && page <= 100_000) ||
+      !(Number.isInteger(pageSize) && pageSize >= 1 && pageSize <= 100)
+    ) {
+      return problem(route, 400, 'Paging.Invalid');
+    }
+    const failure = this.memberFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const matching = (this.membersByOrganization[organizationId] ?? [])
+      .filter((m) => (status ? m.status === status : m.status !== 'REMOVED'))
+      .filter((m) => !role || m.roles.includes(role))
+      // By instant, not by text: offsets may differ (+07:00 vs Z).
+      .sort(
+        (a, b) =>
+          Date.parse(a.joinedAt) - Date.parse(b.joinedAt) ||
+          a.id.localeCompare(b.id),
+      );
+    return route.fulfill({
+      json: aPage(
+        matching.slice((page - 1) * pageSize, page * pageSize),
+        page,
+        pageSize,
+        matching.length,
+      ),
+    });
   }
 
   /** Like UpdateOrganizationHandler (see the class comment). */

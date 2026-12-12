@@ -40,6 +40,15 @@ export default [
               ),
           },
           {
+            path: 'members',
+            title: 'Thành viên tổ chức',
+            data: { breadcrumb: 'Thành viên' },
+            loadComponent: () =>
+              import('./organization-members-page').then(
+                (m) => m.OrganizationMembersPage,
+              ),
+          },
+          {
             path: 'edit',
             title: 'Chỉnh sửa hồ sơ tổ chức',
             data: { breadcrumb: 'Chỉnh sửa' },

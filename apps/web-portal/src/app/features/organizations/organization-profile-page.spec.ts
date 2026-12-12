@@ -463,6 +463,50 @@ describe('OrganizationProfilePage', () => {
     });
   });
 
+  describe('tabs', () => {
+    const tabs = () =>
+      Array.from(el().querySelectorAll('fp-organization-tabs a'), (a) => [
+        squash(a.textContent),
+        a.getAttribute('href'),
+        a.getAttribute('aria-current'),
+      ]);
+
+    it.each(['OWNER', 'ADMIN', 'MANAGER', 'DISPATCHER'])(
+      'links the members of the organization for a %s (MEMBER.READ)',
+      async (role) => {
+        await open();
+        await answer({ ...acme, membership: aMembership([role]) });
+        expect(tabs()).toEqual([
+          ['Hồ sơ', '/organizations/org-acme', 'page'],
+          ['Thành viên', '/organizations/org-acme/members', null],
+        ]);
+      },
+    );
+
+    it.each(['ACCOUNTANT', 'DRIVER', 'MEMBER'])(
+      'offers no members tab to a %s',
+      async (role) => {
+        await open();
+        await answer({ ...acme, membership: aMembership([role]) });
+        expect(tabs()).toEqual([['Hồ sơ', '/organizations/org-acme', 'page']]);
+      },
+    );
+
+    it('decides the members tab from this organization, not the active one (B1)', async () => {
+      // Active: acme (OWNER). Viewed: globex as a DRIVER.
+      await open('org-globex');
+      await answer(globex);
+      expect(tabs().map(([name]) => name)).toEqual(['Hồ sơ']);
+    });
+
+    it('shows no tabs while loading or after a failure', async () => {
+      await open();
+      expect(el().querySelector('fp-organization-tabs')).toBeNull();
+      await fail(503);
+      expect(el().querySelector('fp-organization-tabs')).toBeNull();
+    });
+  });
+
   describe('edit action', () => {
     const editLink = () => el().querySelector<HTMLAnchorElement>('a.edit');
 

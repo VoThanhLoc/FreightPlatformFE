@@ -1,0 +1,229 @@
+:host {
+  display: block;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-3) var(--fp-space-6);
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: var(--fp-space-4);
+}
+
+.filter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-1);
+  min-width: 14rem;
+
+  span {
+    font-weight: var(--fp-font-weight-semibold);
+  }
+
+  select {
+    padding-right: 2.25rem;
+    cursor: pointer;
+    appearance: none;
+    background: var(--fp-color-surface)
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+      no-repeat right 0.75rem center / 1rem;
+  }
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-3) var(--fp-space-4);
+}
+
+.summary {
+  margin: 0;
+  color: var(--fp-color-text-muted);
+}
+
+.members {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  th,
+  td {
+    padding: var(--fp-space-3) var(--fp-space-4);
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  th {
+    color: var(--fp-color-text-muted);
+    font-size: var(--fp-font-size-sm);
+    font-weight: var(--fp-font-weight-semibold);
+    border-bottom: 1px solid var(--fp-color-border);
+  }
+
+  tbody tr + tr td {
+    border-top: 1px solid var(--fp-color-border);
+  }
+
+  tbody tr:hover {
+    background: var(--fp-color-bg);
+  }
+}
+
+.name {
+  min-width: 14rem;
+}
+
+.member-name {
+  font-weight: var(--fp-font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.me-marker {
+  display: inline-block;
+  margin-left: var(--fp-space-2);
+  padding: 0 var(--fp-space-2);
+  color: var(--fp-color-primary);
+  font-size: var(--fp-font-size-xs);
+  font-weight: var(--fp-font-weight-semibold);
+  background: var(--fp-color-primary-soft);
+  border-radius: var(--fp-radius-sm);
+}
+
+.member-name.unknown {
+  color: var(--fp-color-text-muted);
+  font-style: italic;
+}
+
+.roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.role {
+  padding: 0 var(--fp-space-2);
+  font-size: var(--fp-font-size-sm);
+  font-weight: var(--fp-font-weight-semibold);
+  white-space: nowrap;
+  background: var(--fp-color-bg);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-sm);
+}
+
+.no-role {
+  color: var(--fp-color-text-muted);
+}
+
+.joined {
+  white-space: nowrap;
+}
+
+.status {
+  white-space: nowrap;
+}
+
+.pager {
+  display: flex;
+  gap: var(--fp-space-3);
+  align-items: center;
+  justify-content: center;
+  margin-top: var(--fp-space-4);
+}
+
+.page-info {
+  color: var(--fp-color-text-muted);
+}
+
+.trace {
+  margin: 0;
+  color: var(--fp-color-text-muted);
+  font-size: var(--fp-font-size-sm);
+}
+
+// Phones and narrow tablets: one card per member.
+@media (max-width: 48rem) {
+  .filter {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+
+  .members {
+    background: none;
+    border: 0;
+
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    tbody,
+    tr,
+    td {
+      display: block;
+    }
+
+    tbody tr {
+      margin-bottom: var(--fp-space-3);
+      padding: var(--fp-space-3) var(--fp-space-4);
+      background: var(--fp-color-surface);
+      border: 1px solid var(--fp-color-border);
+      border-radius: var(--fp-radius-md);
+    }
+
+    tbody tr + tr td {
+      border-top: 0;
+    }
+
+    td {
+      padding: var(--fp-space-1) 0;
+    }
+
+    td[data-label]:not(.name) {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fp-space-2);
+      align-items: center;
+    }
+
+    td[data-label]:not(.name)::before {
+      content: attr(data-label) ':';
+      color: var(--fp-color-text-muted);
+    }
+  }
+
+  .pager {
+    justify-content: space-between;
+  }
+}
+
+// A newer page or filter is loading over these results.
+.results[aria-busy='true'] {
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+
+// The pager uses aria-disabled rather than disabled, so a focused button keeps
+// keyboard focus when it stops applying (busy, or the last page reached).
+.pager [aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
