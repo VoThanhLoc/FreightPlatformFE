@@ -91,6 +91,22 @@
   overflow-wrap: anywhere;
 }
 
+.member-link {
+  color: var(--fp-color-primary);
+  text-decoration: none;
+
+  &:hover .member-name,
+  &:focus-visible .member-name {
+    text-decoration: underline;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--fp-color-primary);
+    outline-offset: 2px;
+    border-radius: var(--fp-radius-sm);
+  }
+}
+
 .me-marker {
   display: inline-block;
   margin-left: var(--fp-space-2);

@@ -463,6 +463,26 @@ describe('OrganizationProfilePage', () => {
     });
   });
 
+  describe('own membership', () => {
+    it.each(['OWNER', 'DRIVER', 'MEMBER'])(
+      'links a %s to their own membership, readable without MEMBER.READ',
+      async (role) => {
+        await open();
+        await answer({
+          ...acme,
+          membership: aMembership([role], 'm-me'),
+        });
+        const link = el().querySelector<HTMLAnchorElement>('.own-member a');
+        expect(squash(link?.textContent)).toBe(
+          'Xem chi tiết tư cách thành viên',
+        );
+        expect(link?.getAttribute('href')).toBe(
+          '/organizations/org-acme/members/m-me',
+        );
+      },
+    );
+  });
+
   describe('tabs', () => {
     const tabs = () =>
       Array.from(el().querySelectorAll('fp-organization-tabs a'), (a) => [

@@ -144,9 +144,11 @@
         @for (row of rows(); track row.member.id) {
         <tr [attr.data-member-id]="row.member.id">
           <td class="name" data-label="Họ tên">
-            <span class="member-name" [class.unknown]="row.unknownName">
-              {{ row.name }}
-            </span>
+            <a class="member-link" [routerLink]="row.link">
+              <span class="member-name" [class.unknown]="row.unknownName">
+                {{ row.name }}
+              </span>
+            </a>
             @if (row.isMe) {
             <span class="me-marker">Bạn</span>
             }

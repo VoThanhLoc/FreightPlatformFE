@@ -154,6 +154,13 @@ export class OrganizationProfilePage {
           organizationPermissions: [OrganizationPermissions.OrganizationUpdate],
         }),
       editLink: ['/organizations', organization.id, 'edit'],
+      // One's own membership is always readable (GetMemberHandler).
+      ownMemberLink: [
+        '/organizations',
+        organization.id,
+        'members',
+        organization.membership.memberId,
+      ],
       general: [
         {
           label: 'Mã tổ chức',

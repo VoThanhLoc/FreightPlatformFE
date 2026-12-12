@@ -72,3 +72,28 @@ export function labelOf(
 ): string {
   return labels[code] ?? code;
 }
+
+/** Shown when the API sends no name for a member (`fullName` null or blank). */
+export const UNKNOWN_MEMBER_NAME = 'Người dùng không xác định';
+
+/** A member's name as sent, trimmed; `null` when there is none. */
+export function memberNameOf(member: { readonly fullName: string | null }) {
+  return member.fullName?.trim() || null;
+}
+
+// Intl rather than DatePipe (no locale data in the bundle); the browser's time
+// zone, Vietnamese format.
+const MEMBER_DATE_FORMAT = new Intl.DateTimeFormat('vi-VN', {
+  dateStyle: 'medium',
+});
+
+/** Membership dates (joined, suspended, left, updated); an unreadable one as is. */
+export function formatMemberDate(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : MEMBER_DATE_FORMAT.format(date);
+}
+
+/** Organization and member ids are GUIDs: compared without regard to case. */
+export function sameId(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}

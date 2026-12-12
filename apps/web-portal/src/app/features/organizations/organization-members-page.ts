@@ -48,11 +48,18 @@ import {
   tap,
 } from 'rxjs';
 import {
+  formatMemberDate,
   labelOf,
   MEMBER_STATUS_LABELS,
+  memberNameOf,
   ORGANIZATION_ROLE_LABELS,
+  sameId,
+  UNKNOWN_MEMBER_NAME,
 } from './organization-labels';
+import { organizationRouteOf } from './organization-route';
 import { OrganizationTabs } from './organization-tabs';
+
+export { UNKNOWN_MEMBER_NAME };
 
 /** The API's default page size (`PageRequest.DefaultPageSize`; at most 100). */
 export const MEMBERS_PAGE_SIZE = 20;
@@ -60,7 +67,6 @@ export const MEMBERS_PAGE_SIZE = 20;
 const MAX_PAGE = 100_000;
 
 export const MEMBERS_HEADING = 'Thành viên tổ chức';
-export const UNKNOWN_MEMBER_NAME = 'Người dùng không xác định';
 
 /** Role filter options: the default roles, highest rank first. */
 const ROLE_CODES: readonly string[] = Object.values(OrganizationRoles);
@@ -88,14 +94,8 @@ export function parseMemberFilter(params: ParamMap): MemberListFilter {
   };
 }
 
-// Intl rather than DatePipe (no locale data in the bundle); the browser's time
-// zone, Vietnamese format.
-const DATE_FORMAT = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium' });
-
-export function formatJoinedDate(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : DATE_FORMAT.format(date);
-}
+/** The members list's date format (shared with the member detail page). */
+export const formatJoinedDate = formatMemberDate;
 
 type ProfileState =
   /** Nobody is signed in (e.g. while sign-out finishes): nothing is shown. */
@@ -134,6 +134,7 @@ interface MemberRow {
   readonly statusLabel: string;
   readonly joined: string;
   readonly isMe: boolean;
+  readonly link: readonly string[];
 }
 
 /**
@@ -249,28 +250,35 @@ export class OrganizationMembersPage {
     return !!result && result.items.length === 0 && result.totalCount > 0;
   });
   protected readonly rows = computed<readonly MemberRow[]>(() => {
-    const me = this.organization()?.membership.memberId;
+    const organization = this.organization();
+    const me = organization?.membership.memberId ?? '';
     return (this.result()?.items ?? []).map((member) => {
-      const name = member.fullName?.trim() ?? '';
+      const name = memberNameOf(member);
       return {
         member,
-        name: name || UNKNOWN_MEMBER_NAME,
+        name: name ?? UNKNOWN_MEMBER_NAME,
         unknownName: !name,
         roleLabels: member.roles.map((role) =>
           labelOf(ORGANIZATION_ROLE_LABELS, role),
         ),
         statusLabel: labelOf(MEMBER_STATUS_LABELS, member.status),
         joined: formatJoinedDate(member.joinedAt),
-        isMe: member.id === me,
+        isMe: sameId(member.id, me),
+        link: [
+          '/organizations',
+          organization?.id ?? member.organizationId,
+          'members',
+          member.id,
+        ],
       };
     });
   });
 
   constructor() {
-    // The profile's breadcrumb item (the parent route) shows the name.
+    // The organization's breadcrumb item shows its name.
     bindBreadcrumbLabel(
       () => this.organization()?.organizationName,
-      this.route.parent ?? this.route,
+      organizationRouteOf(this.route),
     );
 
     const userId$ = inject(AuthSession).userChanges.pipe(

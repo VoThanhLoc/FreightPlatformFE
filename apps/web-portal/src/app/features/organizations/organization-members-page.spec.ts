@@ -328,6 +328,19 @@ describe('OrganizationMembersPage', () => {
       },
     );
 
+    it('links each member to their page in this organization', async () => {
+      await open();
+      await answer([owner, driver]);
+      const links = Array.from(
+        el().querySelectorAll<HTMLAnchorElement>('tbody a.member-link'),
+        (a) => [squash(a.textContent), a.getAttribute('href')],
+      );
+      expect(links).toEqual([
+        ['Nguyen Van A', `/organizations/org-acme/members/${ME}`],
+        ['Tran Thi B', '/organizations/org-acme/members/m-driver'],
+      ]);
+    });
+
     it('shows roles and statuses the app has no label for as they are', async () => {
       await open();
       await answer([

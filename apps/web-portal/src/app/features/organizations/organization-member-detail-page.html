@@ -1,0 +1,139 @@
+<fp-ui-page-container [heading]="heading()">
+  @switch (profile().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải thông tin tổ chức…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không tìm thấy tổ chức"
+    message="Tổ chức không tồn tại hoặc bạn không còn quyền truy cập."
+  >
+    <a pButton routerLink="/organizations" [outlined]="true">
+      <span pButtonLabel>Về danh sách tổ chức</span>
+    </a>
+  </fp-ui-empty-state>
+  } @case ('failed') { @if (profileFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được thông tin tổ chức"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retryProfile()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } } @case ('loaded') { @if (organization(); as organization) {
+  <fp-organization-tabs [organization]="organization" />
+
+  <p class="back">
+    @if (canReadMembers()) {
+    <a [routerLink]="membersLink()">
+      <i class="pi pi-arrow-left" aria-hidden="true"></i>Về danh sách thành viên
+    </a>
+    } @else {
+    <a [routerLink]="profileLink()">
+      <i class="pi pi-arrow-left" aria-hidden="true"></i>Về hồ sơ tổ chức
+    </a>
+    }
+  </p>
+
+  @if (denied()) {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Bạn không có quyền xem thành viên này"
+    message="Bạn chỉ xem được tư cách thành viên của chính mình trong tổ chức này."
+  />
+  } @else { @switch (detail().kind) { @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-user-minus"
+    heading="Không tìm thấy thành viên"
+    message="Thành viên không tồn tại trong tổ chức này."
+  />
+  } @case ('failed') { @if (detailFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được thông tin thành viên"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retryDetail()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } } @case ('loaded') { @if (view(); as view) {
+  <div class="badges">
+    <fp-ui-status-tag
+      [status]="view.member.status"
+      [label]="view.statusLabel"
+    />
+    @if (view.isMe) {
+    <span class="me-marker">Bạn</span>
+    }
+  </div>
+
+  <div class="sections">
+    <section class="card" aria-labelledby="fp-member-info">
+      <h2 id="fp-member-info">Thông tin thành viên</h2>
+      <dl class="fields">
+        <div class="field">
+          <dt>Họ tên</dt>
+          <dd [class.empty]="view.unknownName" class="member-name">
+            {{ view.name }}
+          </dd>
+        </div>
+        <div class="field">
+          <dt>Mã thành viên</dt>
+          <dd><code class="member-id">{{ view.member.id }}</code></dd>
+        </div>
+        <div class="field">
+          <dt>Mã người dùng</dt>
+          <dd><code class="user-id">{{ view.member.userId }}</code></dd>
+        </div>
+        <div class="field">
+          <dt>{{ view.updated.label }}</dt>
+          <dd>
+            <time [attr.datetime]="view.updated.iso"
+              >{{ view.updated.text }}</time
+            >
+          </dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="fp-member-lifecycle">
+      <h2 id="fp-member-lifecycle">Quá trình tham gia</h2>
+      <dl class="fields lifecycle">
+        <div class="field">
+          <dt>Trạng thái</dt>
+          <dd>{{ view.statusLabel }}</dd>
+        </div>
+        @for (field of view.lifecycle; track field.label) {
+        <div class="field">
+          <dt>{{ field.label }}</dt>
+          <dd [class.empty]="!field.iso">
+            @if (field.iso) {
+            <time [attr.datetime]="field.iso">{{ field.text }}</time>
+            } @else { {{ field.text }} }
+          </dd>
+        </div>
+        }
+      </dl>
+    </section>
+
+    <section class="card roles-card" aria-labelledby="fp-member-roles">
+      <h2 id="fp-member-roles">Vai trò</h2>
+      @if (view.roleLabels.length) {
+      <ul class="roles">
+        @for (role of view.roleLabels; track $index) {
+        <li class="role">{{ role }}</li>
+        }
+      </ul>
+      } @else {
+      <p class="empty">Không có vai trò</p>
+      }
+    </section>
+  </div>
+  } } @default {
+  <fp-ui-loading-state message="Đang tải thông tin thành viên…" />
+  } } } } } }
+</fp-ui-page-container>

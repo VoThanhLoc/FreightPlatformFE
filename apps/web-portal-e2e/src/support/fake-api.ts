@@ -16,6 +16,9 @@ import {
 /** The Development cookie of FreightPlatformBE (`appsettings.Development.json`). */
 export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
 
+/** The API's `:guid` route constraint. */
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * Network-level stand-in for the FreightPlatform Web API in **browser mode**,
  * answering the `/api/auth` and `/api/organizations` endpoints the web clients
@@ -50,6 +53,12 @@ export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
  *   current members (not REMOVED) unless a status is given, the role filter,
  *   joined date then id order, and the page. Members come from
  *   `membersByOrganization`.
+ * - reads one member (`GET /api/organizations/{id}/members/{memberId}`) like
+ *   GetMemberHandler: 401, 404 `Organization.NotFound` for a non-member, 403
+ *   for someone else's membership without MEMBER.READ (one's own is always
+ *   readable), then 404 `OrganizationMember.NotFound` for a member id not in
+ *   this organization; an organization or member id that is not a GUID gets
+ *   a bare 404 (the route's `:guid` constraints).
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -113,6 +122,13 @@ export class FakeApi {
   readonly memberFailures: { status: number; errorCode?: string }[] = [];
   /** Query string of each members request received, in order. */
   readonly memberListQueries: string[] = [];
+  /**
+   * Answers for the next member detail requests that pass every check (401,
+   * 404, 403 come first, as in the API), one each, instead of the member.
+   */
+  readonly memberDetailFailures: { status: number; errorCode?: string }[] = [];
+  /** Path of each member detail request received, in order. */
+  readonly memberDetailRequests: string[] = [];
   /** Profile changes made through the API, by organization id. */
   private readonly edits = new Map<string, Partial<Organization>>();
   /** Body of each `POST /api/organizations` received, in order. */
@@ -240,6 +256,20 @@ export class FakeApi {
         ),
       });
     }
+    const member = /^\/api\/organizations\/([^/]+)\/members\/([^/]+)$/.exec(
+      path,
+    );
+    if (member && request.method() === 'GET') {
+      this.memberDetailRequests.push(path);
+      if (!GUID.test(member[1]) || !GUID.test(member[2])) {
+        return route.fulfill({ status: 404 }); // No route matches (`:guid`).
+      }
+      return this.getMember(
+        route,
+        decodeURIComponent(member[1]),
+        decodeURIComponent(member[2]),
+      );
+    }
     const members = /^\/api\/organizations\/([^/]+)\/members$/.exec(path);
     if (members && request.method() === 'GET') {
       return this.listMembers(route, decodeURIComponent(members[1]));
@@ -285,6 +315,39 @@ export class FakeApi {
         .filter((entry) => entry.owner === owner)
         .map((entry) => entry.organization),
     ].map((o) => ({ ...o, ...this.edits.get(o.id) }));
+  }
+
+  /** Like GetMemberHandler (see the class comment). */
+  private getMember(route: Route, organizationId: string, memberId: string) {
+    const owner = this.ownerOf(route.request().headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const organization = this.organizationsOf(owner).find(
+      (o) => o.id === organizationId,
+    );
+    if (!organization) {
+      return problem(route, 404, 'Organization.NotFound');
+    }
+    const own =
+      organization.membership.memberId.toLowerCase() === memberId.toLowerCase();
+    if (
+      !own &&
+      !organization.membership.permissions.includes('ORGANIZATIONS.MEMBER.READ')
+    ) {
+      return problem(route, 403, 'Organization.Forbidden');
+    }
+    const found = (this.membersByOrganization[organizationId] ?? []).find(
+      (m) => m.id.toLowerCase() === memberId.toLowerCase(),
+    );
+    if (!found) {
+      return problem(route, 404, 'OrganizationMember.NotFound');
+    }
+    const failure = this.memberDetailFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: found });
   }
 
   /** Like ListMembersHandler (see the class comment). */

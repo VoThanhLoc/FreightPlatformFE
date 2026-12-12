@@ -92,6 +92,14 @@
   }
 }
 
+.own-member {
+  margin: var(--fp-space-4) 0 0;
+
+  a {
+    color: var(--fp-color-primary);
+  }
+}
+
 .empty {
   color: var(--fp-color-text-muted);
   font-style: italic;

@@ -41,12 +41,27 @@ export default [
           },
           {
             path: 'members',
-            title: 'Thành viên tổ chức',
             data: { breadcrumb: 'Thành viên' },
-            loadComponent: () =>
-              import('./organization-members-page').then(
-                (m) => m.OrganizationMembersPage,
-              ),
+            children: [
+              {
+                path: '',
+                title: 'Thành viên tổ chức',
+                loadComponent: () =>
+                  import('./organization-members-page').then(
+                    (m) => m.OrganizationMembersPage,
+                  ),
+              },
+              {
+                path: ':memberId',
+                title: 'Chi tiết thành viên',
+                // Fallback text: the page shows the member's name once loaded.
+                data: { breadcrumb: 'Chi tiết thành viên' },
+                loadComponent: () =>
+                  import('./organization-member-detail-page').then(
+                    (m) => m.OrganizationMemberDetailPage,
+                  ),
+              },
+            ],
           },
           {
             path: 'edit',

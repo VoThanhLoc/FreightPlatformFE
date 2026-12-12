@@ -16,6 +16,7 @@ import {
   signInForTest,
 } from '@freight-platform/auth/testing';
 import {
+  aMember,
   aMembership,
   aPage,
   anOrganization,
@@ -431,6 +432,60 @@ describe('Portal routing', () => {
         expect(
           page()
             .querySelector('fp-organization-tabs a[aria-current="page"]')
+            ?.textContent?.trim(),
+        ).toBe('Thành viên');
+      });
+
+      it('lazy-loads a member from the members list, under the members in the breadcrumb', async () => {
+        const owned = { ...acme, membership: aMembership(['OWNER']) };
+        const member = aMember({
+          id: 'm-1',
+          organizationId: 'org-acme',
+          fullName: 'Tran Thi B',
+        });
+        await signInAndOpen('/organizations/org-acme/members', [owned]);
+        const backend = TestBed.inject(HttpTestingController);
+        const answer = async (url: string, body: object) => {
+          let request;
+          for (let tick = 0; tick < 50 && !request; tick++) {
+            [request] = backend.match((r) => r.url === url);
+            await new Promise((resolve) => setTimeout(resolve));
+          }
+          expect(request?.request.method).toBe('GET');
+          request?.flush(body);
+          await new Promise((resolve) => setTimeout(resolve));
+          await harness.fixture.whenStable();
+          harness.detectChanges();
+        };
+        await answer('/api/organizations/org-acme', owned);
+        await answer('/api/organizations/org-acme/members', aPage([member]));
+
+        const link = page().querySelector<HTMLAnchorElement>(
+          'tbody a.member-link',
+        );
+        expect(link?.getAttribute('href')).toBe(
+          '/organizations/org-acme/members/m-1',
+        );
+        link?.click();
+        await harness.fixture.whenStable();
+        await answer('/api/organizations/org-acme', owned);
+        await answer('/api/organizations/org-acme/members/m-1', member);
+
+        expect(TestBed.inject(Router).url).toBe(
+          '/organizations/org-acme/members/m-1',
+        );
+        expect(
+          Array.from(
+            page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+          ).map((item) => item.textContent?.trim()),
+        ).toEqual(['Tổ chức', 'Acme Logistics', 'Thành viên', 'Tran Thi B']);
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          'Chi tiết thành viên | FreightPlatform Portal',
+        );
+        // The members tab stays current on a member's page.
+        expect(
+          page()
+            .querySelector('fp-organization-tabs a.active')
             ?.textContent?.trim(),
         ).toBe('Thành viên');
       });
