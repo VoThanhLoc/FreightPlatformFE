@@ -68,8 +68,112 @@
     />
     @if (view.isMe) {
     <span class="me-marker">Bạn</span>
+    } @if (actions().length) {
+    <div
+      class="member-actions"
+      role="group"
+      aria-label="Thao tác với thành viên"
+    >
+      @for (action of actions(); track action) { @switch (action) { @case
+      ('suspend') {
+      <button
+        pButton
+        type="button"
+        size="small"
+        severity="warn"
+        [outlined]="true"
+        [disabled]="running()"
+        (click)="ask('suspend')"
+      >
+        <i class="pi pi-pause" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Tạm ngưng</span>
+      </button>
+      } @case ('reactivate') {
+      <button
+        pButton
+        type="button"
+        size="small"
+        [outlined]="true"
+        [disabled]="running()"
+        (click)="ask('reactivate')"
+      >
+        <i class="pi pi-play" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Kích hoạt lại</span>
+      </button>
+      } @case ('remove') {
+      <button
+        pButton
+        type="button"
+        size="small"
+        severity="danger"
+        [outlined]="true"
+        [disabled]="running()"
+        (click)="ask('remove')"
+      >
+        <i class="pi pi-user-minus" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Xóa khỏi tổ chức</span>
+      </button>
+      } } }
+    </div>
     }
   </div>
+
+  @if (notice(); as notice) {
+  <p
+    class="notice"
+    [attr.data-tone]="notice.tone"
+    [attr.role]="notice.tone === 'error' ? 'alert' : 'status'"
+  >
+    <i
+      class="pi"
+      [class.pi-check-circle]="notice.tone === 'success'"
+      [class.pi-exclamation-triangle]="notice.tone === 'error'"
+      aria-hidden="true"
+    ></i>
+    <span>{{ notice.text }}</span>
+  </p>
+  } @if (rolesFailed()) {
+  <p class="notice roles-failed" data-tone="error" role="alert">
+    <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+    <span
+      >Không tải được danh sách vai trò nên chưa thể hiển thị thao tác.</span
+    >
+    <button
+      pButton
+      type="button"
+      size="small"
+      [text]="true"
+      (click)="retryRoles()"
+    >
+      <span pButtonLabel>Thử lại</span>
+    </button>
+  </p>
+  } @if (confirmText(); as text) {
+  <fp-ui-confirm-dialog
+    [open]="true"
+    [heading]="text.heading"
+    [message]="text.message"
+    [confirmLabel]="mutationFailure() ? 'Thử lại' : text.confirm"
+    cancelLabel="Hủy"
+    [danger]="text.danger"
+    [busy]="running()"
+    (confirmed)="confirm()"
+    (cancelled)="closeDialog()"
+  >
+    @if (mutationFailure(); as failure) {
+    <div class="dialog-error" role="alert">
+      <p>{{ failure.message }}</p>
+      <p>
+        Chưa xác nhận được kết quả. Bạn có thể thử lại; nếu thao tác đã được
+        thực hiện, thông tin mới nhất sẽ được hiển thị.
+      </p>
+      @if (failure.error.traceId; as traceId) {
+      <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+      }
+    </div>
+    }
+  </fp-ui-confirm-dialog>
+  }
 
   <div class="sections">
     <section class="card" aria-labelledby="fp-member-info">

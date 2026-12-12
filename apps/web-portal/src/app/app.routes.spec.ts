@@ -22,6 +22,7 @@ import {
   anOrganization,
   aUser,
   someTokens,
+  theDefaultOrganizationRoles,
 } from '@freight-platform/models/testing';
 import { AuthSession, SessionHint } from '@freight-platform/auth';
 import { provideAppTitle } from '@freight-platform/ui';
@@ -470,6 +471,11 @@ describe('Portal routing', () => {
         await harness.fixture.whenStable();
         await answer('/api/organizations/org-acme', owned);
         await answer('/api/organizations/org-acme/members/m-1', member);
+        // An OWNER may change members: the roles' ranks are read too.
+        await answer(
+          '/api/organizations/org-acme/roles',
+          theDefaultOrganizationRoles(),
+        );
 
         expect(TestBed.inject(Router).url).toBe(
           '/organizations/org-acme/members/m-1',

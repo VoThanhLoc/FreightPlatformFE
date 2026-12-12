@@ -19,10 +19,12 @@ import {
   OrganizationErrorCodes,
   OrganizationMember,
   OrganizationPermissions,
+  OrganizationRole,
 } from '@freight-platform/models';
 import { AccessControl } from '@freight-platform/permissions';
 import {
   bindBreadcrumbLabel,
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -53,6 +55,11 @@ import {
   sameId,
   UNKNOWN_MEMBER_NAME,
 } from './organization-labels';
+import {
+  availableMemberActions,
+  MemberAction,
+  mayManageMembers,
+} from './member-actions';
 import { organizationRouteOf } from './organization-route';
 import { OrganizationTabs } from './organization-tabs';
 
@@ -80,6 +87,45 @@ type DetailState =
   /** 404 `OrganizationMember.NotFound`: no such member in this organization. */
   | { readonly kind: 'not-found' }
   | { readonly kind: 'failed'; readonly failure: ApiErrorDescription };
+
+type RolesState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'loaded'; readonly roles: readonly OrganizationRole[] }
+  | { readonly kind: 'failed' };
+
+type MutationState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'running'; readonly action: MemberAction }
+  /**
+   * The outcome is not known (network, 5xx, unexpected answer): shown in the
+   * dialog, which stays open; the user may send it again. Never resent alone.
+   */
+  | {
+      readonly kind: 'failed';
+      readonly action: MemberAction;
+      readonly failure: ApiErrorDescription;
+    };
+
+interface Notice {
+  readonly tone: 'success' | 'error';
+  readonly text: string;
+}
+
+const DONE: Readonly<Record<MemberAction, string>> = {
+  suspend: 'Đã tạm ngưng thành viên.',
+  reactivate: 'Đã kích hoạt lại thành viên.',
+  remove: 'Đã xóa thành viên khỏi tổ chức.',
+};
+
+/** Shown under the server's message when the latest state was read again. */
+const RELOADED = 'Thông tin thành viên đã được tải lại.';
+
+interface ConfirmText {
+  readonly heading: string;
+  readonly message: string;
+  readonly confirm: string;
+  readonly danger: boolean;
+}
 
 interface DateField {
   readonly label: string;
@@ -116,13 +162,20 @@ function dateField(label: string, value: string | null): DateField {
  * ORGANIZATIONS.MEMBER.READ, as `GetMemberHandler` allows. Suspended and
  * closed organizations stay readable.
  *
+ * Members ranked below the viewer can be suspended, reactivated or removed
+ * (see {@link availableMemberActions}), each after a confirmation. A change is
+ * sent once; its answer replaces the member shown. When the outcome is unknown
+ * (network, 5xx) the user may confirm again; nothing is resent by itself.
+ *
  * A new organization, member or user clears the member at once and cancels
- * requests in flight; the active organization is never changed.
+ * requests in flight (answers to a status change made before are ignored); the
+ * active organization is never changed.
  */
 @Component({
   selector: 'fp-organization-member-detail-page',
   imports: [
     ButtonModule,
+    ConfirmDialog,
     EmptyState,
     ErrorState,
     LoadingState,
@@ -146,12 +199,24 @@ export class OrganizationMemberDetailPage {
   /** The member id in the URL. */
   protected readonly memberId = signal('');
 
+  protected readonly roles = signal<RolesState>({ kind: 'idle' });
+  protected readonly mutation = signal<MutationState>({ kind: 'idle' });
+  /** The action whose confirmation dialog is open. */
+  protected readonly confirming = signal<MemberAction | null>(null);
+  protected readonly notice = signal<Notice | null>(null);
+
   private readonly profileRetries = new Subject<void>();
+  private readonly roleRetries = new Subject<void>();
   private readonly detailRetries = new Subject<void>();
   /** The organization whose member is wanted; `null` clears the member. */
   private readonly viewed = new BehaviorSubject<Organization | null>(null);
   /** Bumped by every new organization or user: older answers are ignored. */
   private loads = 0;
+  /**
+   * Bumped by every new organization, member or user: the answer to a status
+   * change (or a refresh after one) made before is ignored.
+   */
+  private epoch = 0;
 
   protected readonly organization = computed(() => {
     const state = this.profile();
@@ -206,6 +271,63 @@ export class OrganizationMemberDetailPage {
       updated: dateField('Cập nhật lần cuối', member.updatedAt),
       lifecycle,
     };
+  });
+  /** The member as loaded (also after a status change). */
+  protected readonly member = computed(() => {
+    const state = this.detail();
+    return state.kind === 'loaded' ? state.member : null;
+  });
+  /** The status changes offered (see {@link availableMemberActions}). */
+  protected readonly actions = computed(() => {
+    const roles = this.roles();
+    return availableMemberActions(
+      this.organization(),
+      this.member(),
+      roles.kind === 'loaded' ? roles.roles : null,
+    );
+  });
+  protected readonly running = computed(
+    () => this.mutation().kind === 'running',
+  );
+  protected readonly rolesFailed = computed(
+    () =>
+      this.roles().kind === 'failed' &&
+      mayManageMembers(this.organization()) &&
+      !!this.member(),
+  );
+  protected readonly mutationFailure = computed(() => {
+    const state = this.mutation();
+    return state.kind === 'failed' ? state.failure : null;
+  });
+  protected readonly confirmText = computed<ConfirmText | null>(() => {
+    const action = this.confirming();
+    const name = this.view()?.name ?? '';
+    const organization = this.organization()?.organizationName ?? '';
+    switch (action) {
+      case 'suspend':
+        return {
+          heading: 'Tạm ngưng thành viên?',
+          message: `${name} sẽ không truy cập được tổ chức ${organization} cho đến khi được kích hoạt lại. Vai trò của họ được giữ nguyên.`,
+          confirm: 'Tạm ngưng',
+          danger: false,
+        };
+      case 'reactivate':
+        return {
+          heading: 'Kích hoạt lại thành viên?',
+          message: `${name} sẽ truy cập lại được tổ chức ${organization} với các vai trò hiện có.`,
+          confirm: 'Kích hoạt lại',
+          danger: false,
+        };
+      case 'remove':
+        return {
+          heading: 'Xóa thành viên khỏi tổ chức?',
+          message: `${name} sẽ không còn là thành viên của tổ chức ${organization}. Tài khoản người dùng của họ không bị xóa: chỉ tư cách thành viên trong tổ chức này kết thúc và được giữ lại trong lịch sử.`,
+          confirm: 'Xóa khỏi tổ chức',
+          danger: true,
+        };
+      default:
+        return null;
+    }
   });
   protected readonly heading = computed(
     () => this.view()?.name ?? MEMBER_DETAIL_HEADING,
@@ -274,7 +396,14 @@ export class OrganizationMemberDetailPage {
         (a, b) =>
           a.organization === b.organization && a.memberId === b.memberId,
       ),
-      tap(({ memberId }) => this.memberId.set(memberId)),
+      tap(({ memberId }) => {
+        // Another member, organization or user: forget any status change.
+        this.epoch++;
+        this.memberId.set(memberId);
+        this.confirming.set(null);
+        this.mutation.set({ kind: 'idle' });
+        this.notice.set(null);
+      }),
     );
     combineLatest([target$, this.detailRetries.pipe(startWith(undefined))])
       .pipe(
@@ -289,6 +418,179 @@ export class OrganizationMemberDetailPage {
         takeUntilDestroyed(),
       )
       .subscribe((state) => this.detail.set(state));
+
+    // The roles' ranks decide which members the viewer outranks; only asked
+    // for when status changes are possible at all.
+    combineLatest([this.viewed, this.roleRetries.pipe(startWith(undefined))])
+      .pipe(
+        switchMap(([organization]) =>
+          organization && mayManageMembers(organization)
+            ? this.loadRoles(organization.id)
+            : of<RolesState>({ kind: 'idle' }),
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe((state) => this.roles.set(state));
+  }
+
+  protected retryRoles(): void {
+    this.roleRetries.next();
+  }
+
+  /** Opens the confirmation for `action` (only offered actions). */
+  protected ask(action: MemberAction): void {
+    if (this.running() || !this.actions().includes(action)) {
+      return;
+    }
+    this.notice.set(null);
+    this.mutation.set({ kind: 'idle' });
+    this.confirming.set(action);
+  }
+
+  protected closeDialog(): void {
+    if (this.running()) {
+      return;
+    }
+    this.confirming.set(null);
+    this.mutation.set({ kind: 'idle' });
+  }
+
+  /** Sends the confirmed change once; a failure is never resent by itself. */
+  protected confirm(): void {
+    const action = this.confirming();
+    const organization = this.organization();
+    const member = this.member();
+    if (!action || !organization || !member || this.running()) {
+      return;
+    }
+    if (!this.actions().includes(action)) {
+      this.confirming.set(null); // No longer allowed: nothing is sent.
+      return;
+    }
+    const epoch = this.epoch;
+    this.mutation.set({ kind: 'running', action });
+    this.send(action, organization.id, member.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated) => {
+          if (epoch !== this.epoch) {
+            return; // Another member, organization or user since.
+          }
+          this.detail.set({ kind: 'loaded', member: updated });
+          this.mutation.set({ kind: 'idle' });
+          this.confirming.set(null);
+          this.notice.set({ tone: 'success', text: DONE[action] });
+        },
+        error: (cause: unknown) => {
+          if (epoch === this.epoch) {
+            this.mutationFailed(action, organization.id, member.id, cause);
+          }
+        },
+      });
+  }
+
+  private send(
+    action: MemberAction,
+    organizationId: string,
+    memberId: string,
+  ): Observable<OrganizationMember> {
+    switch (action) {
+      case 'suspend':
+        return this.api.suspendMember(organizationId, memberId);
+      case 'reactivate':
+        return this.api.reactivateMember(organizationId, memberId);
+      case 'remove':
+        return this.api.removeMember(organizationId, memberId);
+    }
+  }
+
+  private mutationFailed(
+    action: MemberAction,
+    organizationId: string,
+    memberId: string,
+    cause: unknown,
+  ): void {
+    const failure = describeApiError(cause);
+    const close = (notice: Notice | null) => {
+      this.mutation.set({ kind: 'idle' });
+      this.confirming.set(null);
+      this.notice.set(notice);
+    };
+    switch (failure.kind) {
+      // The session moved on (the page resets) or ended (sign-in page).
+      case 'session-changed':
+      case 'unauthenticated':
+        close(null);
+        return;
+      // 403 Organization.Forbidden or OrganizationMember.NotManageable: the
+      // permissions or the member's roles changed. Read both again.
+      case 'forbidden':
+        close({ tone: 'error', text: failure.message });
+        this.refreshPermissions(organizationId);
+        this.refreshMember(organizationId, memberId);
+        return;
+      case 'not-found':
+        close(null);
+        if (failure.error.errorCode === OrganizationErrorCodes.NotFound) {
+          this.profile.set({ kind: 'not-found' });
+          this.leave();
+        } else {
+          this.detail.set({ kind: 'not-found' });
+        }
+        return;
+      // 409: changed concurrently. 422: the member's status (e.g. already
+      // suspended, possibly by an earlier attempt), the organization's, the
+      // last owner. Show the latest state.
+      case 'conflict':
+      case 'business-rule':
+        close({ tone: 'error', text: `${failure.message} ${RELOADED}` });
+        if (failure.error.errorCode === OrganizationErrorCodes.NotActive) {
+          this.refreshPermissions(organizationId); // The organization's status.
+        }
+        this.refreshMember(organizationId, memberId);
+        return;
+      default:
+        // Unknown outcome: the dialog stays open with the error; the user
+        // may confirm again.
+        this.mutation.set({ kind: 'failed', action, failure });
+    }
+  }
+
+  /** Reads the member again after a refused change (no spinner). */
+  private refreshMember(organizationId: string, memberId: string): void {
+    const epoch = this.epoch;
+    this.api
+      .getMember(organizationId, memberId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (member) => {
+          if (epoch === this.epoch) {
+            this.detail.set({ kind: 'loaded', member });
+          }
+        },
+        error: (cause: unknown) => {
+          if (
+            epoch === this.epoch &&
+            describeApiError(cause).error.errorCode ===
+              OrganizationErrorCodes.MemberNotFound
+          ) {
+            this.detail.set({ kind: 'not-found' });
+          }
+        },
+      });
+  }
+
+  private loadRoles(organizationId: string): Observable<RolesState> {
+    return this.api.listRoles(organizationId).pipe(
+      map((roles): RolesState => ({ kind: 'loaded', roles })),
+      catchError((cause: unknown) => {
+        const kind = describeApiError(cause).kind;
+        return kind === 'session-changed' || kind === 'unauthenticated'
+          ? EMPTY
+          : of<RolesState>({ kind: 'failed' });
+      }),
+      startWith<RolesState>({ kind: 'idle' }),
+    );
   }
 
   protected retryProfile(): void {

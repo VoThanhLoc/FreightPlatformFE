@@ -26,6 +26,7 @@ import {
   anOrganization,
   aUser,
   someTokens,
+  theDefaultOrganizationRoles,
 } from '@freight-platform/models/testing';
 import { BreadcrumbLabels } from '@freight-platform/ui';
 import { formatMemberDate } from './organization-labels';
@@ -84,6 +85,9 @@ const isMember =
     request.url === `/api/organizations/${organizationId}/members/${memberId}`;
 const isAnyMember = (request: HttpRequest<unknown>) =>
   request.method === 'GET' && /\/members\/[^/]+$/.test(request.url);
+const isRoles = (request: HttpRequest<unknown>) =>
+  request.method === 'GET' &&
+  /\/api\/organizations\/[^/]+\/roles$/.test(request.url);
 const isProfile = (id: string) => (request: HttpRequest<unknown>) =>
   request.method === 'GET' && request.url === `/api/organizations/${id}`;
 
@@ -175,9 +179,14 @@ describe('OrganizationMemberDetailPage', () => {
   const memberUrl = (id = OTHER, organizationId = 'org-acme') =>
     `/organizations/${organizationId}/members/${id}`;
 
+  // Members with MEMBER.MANAGE also ask for the roles (their ranks decide the
+  // status changes offered; see the actions spec): answered here.
   async function settle() {
     for (let i = 0; i < 3; i++) {
       await new Promise((resolve) => setTimeout(resolve));
+      for (const roles of backend.match(isRoles)) {
+        roles.flush(theDefaultOrganizationRoles());
+      }
       harness.detectChanges();
       await harness.fixture.whenStable();
     }
@@ -386,8 +395,14 @@ describe('OrganizationMemberDetailPage', () => {
         page().querySelector('.lifecycle time')?.getAttribute('datetime'),
       ).toBe('2026-12-02T08:00:00+00:00');
       expect(page().querySelector('.me-marker')).toBeNull();
-      // No management actions in this step.
-      expect(page().querySelectorAll('button')).toHaveLength(0);
+      // An OWNER viewing an active, lower-ranked member: the status changes
+      // of Step 5.3 (covered in organization-member-detail-page.actions.spec).
+      expect(
+        Array.from(page().querySelectorAll('.member-actions button'), (b) =>
+          squash(b.textContent),
+        ),
+      ).toEqual(['Tạm ngưng', 'Xóa khỏi tổ chức']);
+      expect(page().querySelectorAll('button')).toHaveLength(2);
     });
 
     it('shows each role as a chip, in the API’s order', async () => {

@@ -11,10 +11,28 @@ import {
   aMembership,
   aPage,
   someTokens,
+  theDefaultOrganizationRoles,
 } from '@freight-platform/models/testing';
 
 /** The Development cookie of FreightPlatformBE (`appsettings.Development.json`). */
 export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
+
+/**
+ * `OrganizationRolePolicy.Ranks`, written here on its own (not taken from the
+ * roles the app reads), so the fake's rank checks cannot agree with the app's
+ * by construction. Unknown codes rank 0.
+ */
+const RANKS: Readonly<Record<string, number>> = {
+  OWNER: 100,
+  ADMIN: 80,
+  MANAGER: 60,
+  DISPATCHER: 40,
+  ACCOUNTANT: 40,
+  DRIVER: 20,
+  MEMBER: 20,
+};
+const rankOf = (roles: readonly string[]) =>
+  Math.max(0, ...roles.map((role) => RANKS[role] ?? 0));
 
 /** The API's `:guid` route constraint. */
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -59,6 +77,20 @@ const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  *   readable), then 404 `OrganizationMember.NotFound` for a member id not in
  *   this organization; an organization or member id that is not a GUID gets
  *   a bare 404 (the route's `:guid` constraints).
+ * - lists the roles (`GET /api/organizations/{id}/roles`) like
+ *   ListOrganizationRolesHandler: 401, 404 for a non-member, then the default
+ *   roles, highest rank first.
+ * - suspends, reactivates and removes members (`POST …/members/{id}/suspend`,
+ *   `POST …/reactivate`, `DELETE …/members/{id}`) like
+ *   ChangeMemberStatusHandler: 401, 404 `Organization.NotFound` for a
+ *   non-member, 403 without MEMBER.MANAGE, 422 `Organization.NotActive`, 404
+ *   `OrganizationMember.NotFound`, 422 `OrganizationMember.CannotManageSelf`,
+ *   403 `OrganizationMember.NotManageable` unless the caller's highest rank is
+ *   strictly above the member's, then the member's status (422
+ *   `OrganizationMember.NotActive`, `.NotSuspended`, `.AlreadyRemoved`).
+ *   Only a request that passes them all meets a `memberStatusFailures` entry.
+ *   A change sets the status and its timestamps as the domain does, and is
+ *   what the members list and detail then return.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -129,6 +161,20 @@ export class FakeApi {
   readonly memberDetailFailures: { status: number; errorCode?: string }[] = [];
   /** Path of each member detail request received, in order. */
   readonly memberDetailRequests: string[] = [];
+  /**
+   * Answers for the next status changes that pass every check, one each.
+   * Without `applied` the member is left unchanged; with it the change IS
+   * made first (a lost or failed answer after the commit).
+   */
+  readonly memberStatusFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Method and path of each status change received, in order. */
+  readonly memberStatusRequests: string[] = [];
+  /** Path of each roles request received, in order. */
+  readonly roleRequests: string[] = [];
   /** Profile changes made through the API, by organization id. */
   private readonly edits = new Map<string, Partial<Organization>>();
   /** Body of each `POST /api/organizations` received, in order. */
@@ -256,6 +302,35 @@ export class FakeApi {
         ),
       });
     }
+    const roles = /^\/api\/organizations\/([^/]+)\/roles$/.exec(path);
+    if (roles && request.method() === 'GET') {
+      this.roleRequests.push(path);
+      return this.listRoles(route, decodeURIComponent(roles[1]));
+    }
+    const statusChange =
+      /^\/api\/organizations\/([^/]+)\/members\/([^/]+)(\/suspend|\/reactivate)?$/.exec(
+        path,
+      );
+    const change =
+      statusChange && request.method() === 'POST' && statusChange[3]
+        ? statusChange[3] === '/suspend'
+          ? 'suspend'
+          : 'reactivate'
+        : statusChange && request.method() === 'DELETE' && !statusChange[3]
+          ? 'remove'
+          : null;
+    if (statusChange && change) {
+      this.memberStatusRequests.push(`${request.method()} ${path}`);
+      if (!GUID.test(statusChange[1]) || !GUID.test(statusChange[2])) {
+        return route.fulfill({ status: 404 }); // No route matches (`:guid`).
+      }
+      return this.changeMemberStatus(
+        route,
+        decodeURIComponent(statusChange[1]),
+        decodeURIComponent(statusChange[2]),
+        change,
+      );
+    }
     const member = /^\/api\/organizations\/([^/]+)\/members\/([^/]+)$/.exec(
       path,
     );
@@ -348,6 +423,92 @@ export class FakeApi {
       return problem(route, failure.status, failure.errorCode);
     }
     return route.fulfill({ json: found });
+  }
+
+  /** Like ListOrganizationRolesHandler (see the class comment). */
+  private listRoles(route: Route, organizationId: string) {
+    const owner = this.ownerOf(route.request().headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    if (!this.organizationsOf(owner).some((o) => o.id === organizationId)) {
+      return problem(route, 404, 'Organization.NotFound');
+    }
+    return route.fulfill({ json: theDefaultOrganizationRoles() });
+  }
+
+  /** Like ChangeMemberStatusHandler (see the class comment). */
+  private changeMemberStatus(
+    route: Route,
+    organizationId: string,
+    memberId: string,
+    change: 'suspend' | 'reactivate' | 'remove',
+  ) {
+    const owner = this.ownerOf(route.request().headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const organization = this.organizationsOf(owner).find(
+      (o) => o.id === organizationId,
+    );
+    if (!organization) {
+      return problem(route, 404, 'Organization.NotFound');
+    }
+    if (
+      !organization.membership.permissions.includes(
+        'ORGANIZATIONS.MEMBER.MANAGE',
+      )
+    ) {
+      return problem(route, 403, 'Organization.Forbidden');
+    }
+    if (organization.status !== 'ACTIVE') {
+      return problem(route, 422, 'Organization.NotActive');
+    }
+    const members = this.membersByOrganization[organizationId] ?? [];
+    const target = members.find(
+      (m) => m.id.toLowerCase() === memberId.toLowerCase(),
+    );
+    if (!target) {
+      return problem(route, 404, 'OrganizationMember.NotFound');
+    }
+    if (
+      target.id.toLowerCase() === organization.membership.memberId.toLowerCase()
+    ) {
+      return problem(route, 422, 'OrganizationMember.CannotManageSelf');
+    }
+    if (rankOf(organization.membership.roles) <= rankOf(target.roles)) {
+      return problem(route, 403, 'OrganizationMember.NotManageable');
+    }
+    const refused =
+      change === 'suspend' && target.status !== 'ACTIVE'
+        ? 'OrganizationMember.NotActive'
+        : change === 'reactivate' && target.status !== 'SUSPENDED'
+          ? 'OrganizationMember.NotSuspended'
+          : change === 'remove' && target.status === 'REMOVED'
+            ? 'OrganizationMember.AlreadyRemoved'
+            : null;
+    if (refused) {
+      return problem(route, 422, refused);
+    }
+    // Passed every check: an injected answer applies only now.
+    const failure = this.memberStatusFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const now = new Date().toISOString();
+    const changed: OrganizationMember =
+      change === 'suspend'
+        ? { ...target, status: 'SUSPENDED', suspendedAt: now, updatedAt: now }
+        : change === 'reactivate'
+          ? { ...target, status: 'ACTIVE', suspendedAt: null, updatedAt: now }
+          : { ...target, status: 'REMOVED', leftAt: now, updatedAt: now };
+    this.membersByOrganization[organizationId] = members.map((m) =>
+      m === target ? changed : m,
+    );
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: changed });
   }
 
   /** Like ListMembersHandler (see the class comment). */

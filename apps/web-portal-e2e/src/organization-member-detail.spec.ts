@@ -109,9 +109,11 @@ test.describe('organization member detail', () => {
     expect(api.memberDetailRequests).toEqual([
       `/api/organizations/${acme.id}/members/${dispatcher.id}`,
     ]);
+    // An OWNER on a suspended DRIVER: the status changes of Step 5.3
+    // (organization-member-actions.spec.ts).
     await expect(
       page.locator('fp-organization-member-detail-page').getByRole('button'),
-    ).toHaveCount(0); // No actions yet.
+    ).toHaveText(['Kích hoạt lại', 'Xóa khỏi tổ chức']);
 
     await page.goBack();
     await expect(page).toHaveURL(
