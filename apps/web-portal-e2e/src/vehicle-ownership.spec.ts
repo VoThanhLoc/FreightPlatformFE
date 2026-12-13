@@ -1,0 +1,526 @@
+import { expect, test, type Page } from '@playwright/test';
+import type {
+  VehicleOwnership,
+  VehicleSummary,
+} from '@freight-platform/models';
+import {
+  anOrganization,
+  aUser,
+  aVehicle,
+  aVehicleOwnership,
+  aVehicleSummary,
+} from '@freight-platform/models/testing';
+import { FakeApi, signIn } from './support/fake-api';
+
+const user = aUser();
+const ORG = '0193a8c0-0000-7000-8000-0000000000c1';
+
+const owned = aVehicleSummary({
+  id: '0193a8c0-0000-7000-8000-00000000e001',
+  vehicleCode: 'VH-0000000000E1',
+  licensePlate: '51C12345',
+  relation: 'MANAGER',
+});
+const operated = aVehicleSummary({
+  id: '0193a8c0-0000-7000-8000-00000000e002',
+  vehicleCode: 'VH-0000000000E2',
+  licensePlate: '60H99999',
+  relation: 'OPERATOR',
+});
+const unverified = aVehicleSummary({
+  id: '0193a8c0-0000-7000-8000-00000000e003',
+  vehicleCode: 'VH-0000000000E3',
+  licensePlate: '29A00001',
+  relation: 'MANAGER',
+});
+
+/** The verified organization owner of `owned`, after a transfer. */
+const verifiedOrg = aVehicleOwnership({
+  id: '0193a8c0-0000-7000-8000-0000000eb002',
+  vehicleId: owned.id,
+  ownerType: 'ORGANIZATION',
+  ownerUserId: null,
+  ownerOrganizationId: ORG,
+  claimType: 'TRANSFER',
+  ownershipStartDate: '2026-06-01',
+  status: 'VERIFIED',
+  verifiedAt: '2026-06-02T03:00:00+00:00',
+  createdAt: '2026-06-01T03:00:00+00:00',
+});
+/** The registration that the transfer ended. */
+const endedUser = aVehicleOwnership({
+  id: '0193a8c0-0000-7000-8000-0000000eb001',
+  vehicleId: owned.id,
+  ownerUserId: user.id,
+  ownershipStartDate: '2026-01-01',
+  ownershipEndDate: '2026-05-31',
+  status: 'ENDED',
+  verifiedAt: '2026-01-02T03:00:00+00:00',
+  createdAt: '2026-01-01T03:00:00+00:00',
+});
+
+const heading = (page: Page) => page.getByRole('heading', { level: 1 });
+const current = (page: Page) =>
+  page.locator('section[data-section="current-ownership"]');
+const history = (page: Page) =>
+  page.locator('section[data-section="ownership-history"]');
+const records = (page: Page) => history(page).locator('.record');
+const fieldOf = (root: ReturnType<typeof current>, label: string) =>
+  root
+    .locator('.field')
+    .filter({ has: root.page().getByText(label, { exact: true }) })
+    .locator('dd');
+
+async function setUp(
+  page: Page,
+  url: string,
+  setup: (api: FakeApi) => void = () => undefined,
+  vehicles: VehicleSummary[] = [owned, operated, unverified],
+) {
+  const api = new FakeApi(user, [anOrganization()]);
+  api.vehiclesByUser[user.id] = vehicles.map((v) => ({ ...v }));
+  api.vehicleDetails[owned.id] = aVehicle({
+    ...owned,
+    ownershipStatus: 'VERIFIED',
+  });
+  api.vehicleDetails[operated.id] = aVehicle({
+    ...operated,
+    ownershipStatus: 'VERIFIED',
+    permissions: [
+      'VEHICLES.VEHICLE.READ',
+      'VEHICLES.DOCUMENT.READ',
+      'VEHICLES.AGREEMENT.READ',
+    ],
+  });
+  api.vehicleDetails[unverified.id] = aVehicle({
+    ...unverified,
+    ownershipStatus: 'NOT_VERIFIED',
+  });
+  api.vehicleOwnerships[owned.id] = [endedUser, verifiedOrg];
+  setup(api);
+  await api.install(page);
+  await signIn(page, `/login?returnUrl=${encodeURIComponent(url)}`);
+  return api;
+}
+
+async function openVehicle(
+  page: Page,
+  vehicle: VehicleSummary,
+  setup: (api: FakeApi) => void = () => undefined,
+) {
+  const api = await setUp(page, `/vehicles/${vehicle.id}`, setup);
+  await expect(heading(page)).toHaveText(vehicle.licensePlate);
+  return api;
+}
+
+/** `count` cancelled claims of `vehicleId`, newest first by start date. */
+function manyClaims(vehicleId: string, count: number): VehicleOwnership[] {
+  return Array.from({ length: count }, (_, i) =>
+    aVehicleOwnership({
+      id: `0193a8c0-0000-7000-8000-0000000f${String(i).padStart(4, '0')}`,
+      vehicleId,
+      status: 'CANCELLED',
+      ownershipStartDate: `2025-${String(12 - Math.floor(i / 28)).padStart(2, '0')}-${String(28 - (i % 28)).padStart(2, '0')}`,
+    }),
+  );
+}
+
+test.describe('vehicle ownership', () => {
+  test('a manager sees the current owner and the history', async ({ page }) => {
+    const api = await openVehicle(page, owned);
+
+    await expect(current(page).getByRole('heading')).toHaveText(
+      'Chủ sở hữu hiện tại',
+    );
+    await expect(current(page).locator('.verified')).toHaveText('Đã xác minh');
+    await expect(fieldOf(current(page), 'Loại chủ sở hữu')).toHaveText(
+      'Tổ chức',
+    );
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await expect(fieldOf(current(page), 'Hình thức')).toHaveText(
+      'Chuyển nhượng',
+    );
+    await expect(fieldOf(current(page), 'Sở hữu từ ngày')).toHaveText(
+      '1 thg 6, 2026',
+    );
+
+    // Newest first, as the API orders it.
+    await expect(records(page)).toHaveCount(2);
+    await expect(records(page).nth(0).locator('fp-ui-status-tag')).toHaveText(
+      'Đã xác minh',
+    );
+    await expect(records(page).nth(1).locator('fp-ui-status-tag')).toHaveText(
+      'Đã kết thúc',
+    );
+    await expect(fieldOf(history(page), 'Đến ngày')).toHaveText(
+      '31 thg 5, 2026',
+    );
+    await expect(fieldOf(history(page), 'Mã người dùng')).toHaveText(user.id);
+    expect(api.ownershipHistoryQueries).toEqual(['']);
+    expect(api.ownershipCurrentRequests).toEqual([owned.id]);
+  });
+
+  test('an operator sees the current owner, and no history at all', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, operated, (fake) => {
+      fake.vehicleOwnerships[operated.id] = [
+        aVehicleOwnership({ vehicleId: operated.id, status: 'VERIFIED' }),
+      ];
+    });
+
+    await expect(current(page).locator('.verified')).toHaveText('Đã xác minh');
+    // The history was asked for and refused (403): it is simply not there.
+    await expect.poll(() => api.ownershipHistoryQueries.length).toBe(1);
+    await expect(history(page)).toHaveCount(0);
+    await expect(page.getByText('Lịch sử sở hữu')).toHaveCount(0);
+    await expect(page.locator('fp-ui-error-state')).toHaveCount(0);
+  });
+
+  test('says when there is no verified owner', async ({ page }) => {
+    await openVehicle(page, unverified);
+
+    await expect(current(page)).toContainText(
+      'Chưa có chủ sở hữu được xác minh.',
+    );
+    await expect(current(page).locator('fp-ui-error-state')).toHaveCount(0);
+    // NOT_VERIFIED: the registration claim was cancelled.
+    await expect(records(page)).toHaveCount(1);
+    await expect(records(page).first().locator('fp-ui-status-tag')).toHaveText(
+      'Đã hủy',
+    );
+  });
+
+  test('says when there is no history', async ({ page }) => {
+    await openVehicle(page, unverified, (api) => {
+      api.vehicleOwnerships[unverified.id] = [];
+    });
+
+    await expect(history(page)).toContainText('Chưa có lịch sử sở hữu');
+    await expect(history(page).locator('.pager')).toHaveCount(0);
+  });
+
+  test('pages the history on the server', async ({ page }) => {
+    const api = await openVehicle(page, unverified, (fake) => {
+      fake.vehicleOwnerships[unverified.id] = manyClaims(unverified.id, 45);
+    });
+
+    const pager = history(page).getByRole('navigation', {
+      name: 'Phân trang lịch sử sở hữu',
+    });
+    await expect(pager).toContainText('Trang 1 / 3');
+    await expect(records(page)).toHaveCount(20);
+    await pager.getByRole('button', { name: 'Trang sau' }).click();
+    await expect(pager).toContainText('Trang 2 / 3');
+    await pager.getByRole('button', { name: 'Trang sau' }).click();
+    await expect(pager).toContainText('Trang 3 / 3');
+    await expect(records(page)).toHaveCount(5);
+    await expect(
+      pager.getByRole('button', { name: 'Trang sau' }),
+    ).toHaveAttribute('aria-disabled', 'true');
+    await pager.getByRole('button', { name: 'Trang trước' }).click();
+    await expect(pager).toContainText('Trang 2 / 3');
+
+    // Page 1 sends no parameters; the default page size is never sent.
+    expect(api.ownershipHistoryQueries).toEqual([
+      '',
+      '?page=2',
+      '?page=3',
+      '?page=2',
+    ]);
+  });
+
+  test('retries the history after a failure, once', async ({ page }) => {
+    const api = await openVehicle(page, owned, (fake) => {
+      fake.ownershipHistoryFailures.push({ status: 503 });
+    });
+
+    await expect(history(page)).toContainText('Không tải được lịch sử sở hữu');
+    await expect(history(page)).toContainText('Mã tham chiếu: e2e');
+    // The current owner loaded on its own.
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await history(page).getByRole('button', { name: 'Thử lại' }).click();
+    await expect(records(page)).toHaveCount(2);
+    expect(api.ownershipHistoryQueries).toHaveLength(2);
+    expect(api.ownershipCurrentRequests).toHaveLength(1);
+  });
+
+  test('retries the current owner after a failure, once', async ({ page }) => {
+    const api = await openVehicle(page, owned, (fake) => {
+      fake.ownershipCurrentFailures.push({ status: 500 });
+    });
+
+    await expect(current(page)).toContainText(
+      'Không tải được thông tin chủ sở hữu',
+    );
+    // The history loaded on its own.
+    await expect(records(page)).toHaveCount(2);
+    await current(page).getByRole('button', { name: 'Thử lại' }).click();
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    expect(api.ownershipCurrentRequests).toHaveLength(2);
+    expect(api.ownershipHistoryQueries).toHaveLength(1);
+  });
+
+  test('never shows the previous vehicle’s owner after moving to another', async ({
+    page,
+  }) => {
+    await setUp(page, '/vehicles');
+    // Hold the first vehicle's current owner until the page has moved on.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let seen: () => void = () => undefined;
+    const requested = new Promise<void>((resolve) => (seen = resolve));
+    let handled: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => (handled = resolve));
+    await page.route(
+      `**/api/vehicles/${owned.id}/ownerships/current`,
+      async (route) => {
+        seen();
+        await held;
+        // The app has cancelled it by now: answering may fail.
+        await route.fallback().catch(() => undefined);
+        handled();
+      },
+    );
+    const open = (plate: string) =>
+      page
+        .getByRole('row')
+        .filter({ hasText: plate })
+        .getByRole('link')
+        .first()
+        .click();
+
+    await open(owned.licensePlate);
+    await expect(heading(page)).toHaveText(owned.licensePlate);
+    await requested;
+    await expect(current(page)).toContainText('Đang tải');
+
+    // In-app: back to the list (browser Back), then another vehicle.
+    await page.goBack();
+    await open(unverified.licensePlate);
+    await expect(heading(page)).toHaveText(unverified.licensePlate);
+    await expect(current(page)).toContainText(
+      'Chưa có chủ sở hữu được xác minh.',
+    );
+    release();
+    await done;
+
+    await expect(page.getByText(ORG)).toHaveCount(0);
+    await expect(current(page)).toContainText(
+      'Chưa có chủ sở hữu được xác minh.',
+    );
+    await expect(records(page)).toHaveCount(1);
+  });
+
+  test('reads the ownership again after decommissioning cancels a pending claim', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, unverified, (fake) => {
+      fake.vehicleDetails[unverified.id] = aVehicle({
+        ...unverified,
+        ownershipStatus: 'PENDING_VERIFICATION',
+      });
+      fake.vehicleOwnerships[unverified.id] = [
+        aVehicleOwnership({ vehicleId: unverified.id, ownerUserId: user.id }),
+      ];
+    });
+    await expect(records(page).first().locator('fp-ui-status-tag')).toHaveText(
+      'Chờ xác minh',
+    );
+
+    await page
+      .locator('button.status-action[data-target="DECOMMISSIONED"]')
+      .click();
+    await page.getByRole('alertdialog').locator('.confirm').click();
+    await expect(page.locator('.status-notice')).toContainText(
+      'Đã đổi trạng thái phương tiện',
+    );
+
+    await expect(records(page).first().locator('fp-ui-status-tag')).toHaveText(
+      'Đã hủy',
+    );
+    await expect(current(page)).toContainText(
+      'Chưa có chủ sở hữu được xác minh.',
+    );
+    expect(api.ownershipHistoryQueries).toEqual(['', '']);
+  });
+
+  test('keeps the list filters when going back from a vehicle', async ({
+    page,
+  }) => {
+    await setUp(page, '/vehicles?status=ACTIVE');
+    await page
+      .getByRole('row')
+      .filter({ hasText: owned.licensePlate })
+      .getByRole('link')
+      .first()
+      .click();
+    await expect(heading(page)).toHaveText(owned.licensePlate);
+    await expect(records(page)).toHaveCount(2);
+
+    await page.getByRole('link', { name: 'Về danh sách phương tiện' }).click();
+    await expect(page).toHaveURL(/\/vehicles\?status=ACTIVE$/);
+  });
+
+  test('fits a phone screen, long ids included', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await openVehicle(page, owned);
+    await expect(records(page)).toHaveCount(2);
+
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+    const box = await fieldOf(current(page), 'Mã tổ chức').boundingBox();
+    expect(box && box.x + box.width).toBeLessThanOrEqual(360);
+  });
+
+  test('never puts a token or owner name in what it reads', async ({
+    page,
+  }) => {
+    const bodies: string[] = [];
+    page.on('response', async (response) => {
+      if (response.url().includes('/ownerships')) {
+        bodies.push(await response.text());
+      }
+    });
+    await openVehicle(page, owned);
+    await expect(records(page)).toHaveCount(2);
+
+    expect(bodies.length).toBeGreaterThanOrEqual(2);
+    for (const body of bodies) {
+      expect(body).not.toMatch(/token|fullName|ownerName/i);
+    }
+    expect(page.url()).not.toMatch(/token/i);
+  });
+});
+
+/**
+ * The fake API itself: the tests above rely on it answering like
+ * OwnershipHandler.ListHistoryAsync and GetCurrentAsync. These call it
+ * directly (from the page, so its route handler answers), with an access
+ * token it issued.
+ */
+test.describe('fake API: vehicle ownership reads', () => {
+  async function signedIn(
+    page: Page,
+    setup: (api: FakeApi) => void = () => undefined,
+  ) {
+    const api = await openVehicle(page, owned, setup);
+    const token = api.issuedTokens.at(-2) ?? '';
+    const read = (path: string, auth = `Bearer ${token}`) =>
+      page.evaluate(
+        async ({ path, auth }) => {
+          const response = await fetch(path, {
+            headers: { Authorization: auth },
+          });
+          const text = await response.text();
+          const json = text ? JSON.parse(text) : null;
+          return {
+            status: response.status,
+            errorCode: json?.errorCode ?? null,
+            body: json,
+          };
+        },
+        { path, auth },
+      );
+    return { api, read };
+  }
+  const historyOf = (id: string, query = '') =>
+    `/api/vehicles/${id}/ownerships${query}`;
+  const currentOf = (id: string) => `/api/vehicles/${id}/ownerships/current`;
+
+  test('answers the history in ListHistoryAsync’s order; a queued failure hides none of it', async ({
+    page,
+  }) => {
+    const unrelated = '0193a8c0-0000-7000-8000-00000000beef';
+    const { api, read } = await signedIn(page);
+    api.ownershipHistoryFailures.push({ status: 503 });
+
+    expect((await read(historyOf('not-a-guid'))).status).toBe(404);
+    expect((await read(historyOf(owned.id), 'Bearer unknown')).status).toBe(
+      401,
+    );
+    // Paging comes before the vehicle is even loaded.
+    for (const query of [
+      '?page=0',
+      '?page=100001',
+      '?pageSize=0',
+      '?pageSize=101',
+    ]) {
+      expect(await read(historyOf(unrelated, query))).toMatchObject({
+        status: 400,
+        errorCode: 'Paging.Invalid',
+      });
+    }
+    expect(await read(historyOf(unrelated))).toMatchObject({
+      status: 404,
+      errorCode: 'Vehicle.NotFound',
+    });
+    // An operator: never the history, whatever its read permission.
+    expect(await read(historyOf(operated.id))).toMatchObject({
+      status: 403,
+      errorCode: 'Vehicle.Forbidden',
+    });
+    // Only now the queued failure, then the records.
+    expect((await read(historyOf(owned.id))).status).toBe(503);
+    const answer = await read(historyOf(owned.id, '?pageSize=1&page=2'));
+    expect(answer.status).toBe(200);
+    expect(answer.body).toMatchObject({
+      page: 2,
+      pageSize: 1,
+      totalCount: 2,
+      totalPages: 2,
+    });
+    expect(answer.body.items.map((o: VehicleOwnership) => o.id)).toEqual([
+      endedUser.id,
+    ]);
+  });
+
+  test('refuses the history to a manager without VEHICLE.READ', async ({
+    page,
+  }) => {
+    const { api, read } = await signedIn(page);
+    api.vehiclePermissions[user.id] = { [unverified.id]: [] };
+
+    expect(await read(historyOf(unverified.id))).toMatchObject({
+      status: 403,
+      errorCode: 'Vehicle.Forbidden',
+    });
+    expect(await read(currentOf(unverified.id))).toMatchObject({
+      status: 403,
+      errorCode: 'Vehicle.Forbidden',
+    });
+  });
+
+  test('answers the current owner in GetCurrentAsync’s order', async ({
+    page,
+  }) => {
+    const unrelated = '0193a8c0-0000-7000-8000-00000000beef';
+    const { api, read } = await signedIn(page, (fake) => {
+      fake.vehicleOwnerships[operated.id] = [
+        aVehicleOwnership({ vehicleId: operated.id, status: 'VERIFIED' }),
+      ];
+    });
+    api.ownershipCurrentFailures.push({ status: 500 });
+
+    expect((await read(currentOf('not-a-guid'))).status).toBe(404);
+    expect((await read(currentOf(owned.id), 'Bearer unknown')).status).toBe(
+      401,
+    );
+    expect(await read(currentOf(unrelated))).toMatchObject({
+      status: 404,
+      errorCode: 'Vehicle.NotFound',
+    });
+    expect((await read(currentOf(owned.id))).status).toBe(500);
+    // Manager and operator alike.
+    expect((await read(currentOf(owned.id))).body.id).toBe(verifiedOrg.id);
+    expect((await read(currentOf(operated.id))).status).toBe(200);
+    expect(await read(currentOf(unverified.id))).toMatchObject({
+      status: 404,
+      errorCode: 'Ownership.NoVerifiedOwner',
+    });
+  });
+});

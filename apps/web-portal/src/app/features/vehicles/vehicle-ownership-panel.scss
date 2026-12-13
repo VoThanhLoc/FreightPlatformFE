@@ -1,0 +1,133 @@
+:host {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--fp-space-4);
+  margin-top: var(--fp-space-4);
+}
+
+.card {
+  min-width: 0;
+  padding: var(--fp-space-5) var(--fp-space-6);
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  h2 {
+    margin: 0 0 var(--fp-space-4);
+    font-size: var(--fp-font-size-base);
+    font-weight: var(--fp-font-weight-semibold);
+  }
+}
+
+.verified {
+  margin: 0 0 var(--fp-space-3);
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-3);
+  margin: 0;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: var(--fp-space-3);
+
+  dt {
+    color: var(--fp-color-text-muted);
+  }
+
+  dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+// Ids are long and unbroken: let them wrap rather than overflow.
+code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.records {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.record {
+  min-width: 0;
+  padding: var(--fp-space-4);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+}
+
+.record-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2);
+  align-items: center;
+  margin-bottom: var(--fp-space-3);
+}
+
+.claim-type {
+  color: var(--fp-color-text-muted);
+}
+
+.past-last {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-3);
+  align-items: center;
+
+  p {
+    margin: 0;
+  }
+}
+
+.trace {
+  margin: 0;
+  color: var(--fp-color-text-muted);
+  font-size: var(--fp-font-size-sm);
+}
+
+.pager {
+  display: flex;
+  gap: var(--fp-space-3);
+  align-items: center;
+  justify-content: center;
+  margin-top: var(--fp-space-4);
+}
+
+// A newer page is loading over these records.
+.results[aria-busy='true'] {
+  opacity: 0.6;
+}
+
+// aria-disabled rather than disabled: a focused button keeps keyboard focus.
+.pager [aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+// Phones and narrow tablets: labels above values.
+@media (max-width: 48rem) {
+  .card {
+    padding: var(--fp-space-4);
+  }
+
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--fp-space-1);
+  }
+
+  .pager {
+    justify-content: space-between;
+  }
+}

@@ -21,7 +21,10 @@ import {
   aPage,
   anOrganization,
   aUser,
+  aVehicle,
+  aVehicleSummary,
   someTokens,
+  someVehicleMasterData,
   theDefaultOrganizationRoles,
 } from '@freight-platform/models/testing';
 import { AuthSession, SessionHint } from '@freight-platform/auth';
@@ -31,9 +34,10 @@ import { PORTAL_NAVIGATION } from './layout/navigation';
 
 const APP_TITLE = 'FreightPlatform Portal';
 const navItems = PORTAL_NAVIGATION.flatMap((section) => section.items);
-// Pages that are still placeholders (Organizations has its own tests below).
+// Pages that are still placeholders (Organizations and Vehicles have their own
+// tests below).
 const placeholderItems = navItems.filter(
-  (item) => item.route !== '/organizations',
+  (item) => item.route !== '/organizations' && item.route !== '/vehicles',
 );
 const acme = anOrganization({
   id: 'org-acme',
@@ -162,10 +166,10 @@ describe('Portal routing', () => {
       });
 
       it('sends protected pages to the login page with a retry instead of treating the user as signed out', async () => {
-        await harness.navigateByUrl('/vehicles');
+        await harness.navigateByUrl('/drivers');
 
         expect(router.url).toBe(
-          '/login?reason=unavailable&returnUrl=%2Fvehicles',
+          '/login?reason=unavailable&returnUrl=%2Fdrivers',
         );
         expect(text('[role="status"]')).toContain(
           "couldn't check your session",
@@ -174,7 +178,7 @@ describe('Portal routing', () => {
       });
 
       it('restores the session with "Try again" once the service answers', async () => {
-        await harness.navigateByUrl('/vehicles');
+        await harness.navigateByUrl('/drivers');
         // Retry after the 5-second cool-down that followed the failure.
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(Date.now() + 10_000);
@@ -185,8 +189,8 @@ describe('Portal routing', () => {
         await respondWithOrganizations([acme]);
         await harness.fixture.whenStable();
 
-        expect(router.url).toBe('/vehicles');
-        expect(text('main h1')).toBe('Vehicles');
+        expect(router.url).toBe('/drivers');
+        expect(text('main h1')).toBe('Drivers');
       });
     });
 
@@ -637,6 +641,149 @@ describe('Portal routing', () => {
 
       expect(router.url).toBe('/login');
       document.querySelectorAll('.p-menu').forEach((menu) => menu.remove());
+    });
+
+    describe('vehicles', () => {
+      it('lazy-loads the vehicle list at /vehicles', async () => {
+        await signInAndOpen('/vehicles');
+        const backend = TestBed.inject(HttpTestingController);
+        let list;
+        let masterData;
+        for (let tick = 0; tick < 50 && !(list && masterData); tick++) {
+          list ??= backend.match('/api/vehicles?page=1&pageSize=20')[0];
+          masterData ??= backend.match('/api/vehicle-types')[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        list?.flush(aPage([aVehicleSummary()], 1, 20));
+        masterData?.flush(someVehicleMasterData());
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        expect(text('main h1')).toBe('Phương tiện');
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
+          'Phương tiện',
+        );
+        expect(text('aside a.active')).toBe('Vehicles');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `Phương tiện | ${APP_TITLE}`,
+        );
+        expect(page().querySelectorAll('table.vehicles tbody tr')).toHaveLength(
+          1,
+        );
+      });
+
+      it('lazy-loads a vehicle under the list, named by its plate in the breadcrumb', async () => {
+        const id = '0193a8c0-0000-7000-8000-0000000000f1';
+        await signInAndOpen(`/vehicles/${id}`);
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
+          'Chi tiết phương tiện',
+        );
+
+        const backend = TestBed.inject(HttpTestingController);
+        let vehicle;
+        let masterData;
+        for (let tick = 0; tick < 50 && !(vehicle && masterData); tick++) {
+          vehicle ??= backend.match(`/api/vehicles/${id}`)[0];
+          masterData ??= backend.match('/api/vehicle-types')[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        vehicle?.flush(aVehicle({ id, licensePlate: '51C12345' }));
+        masterData?.flush(someVehicleMasterData());
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        // The page's ownership panel reads the current owner and the history.
+        let current;
+        let history;
+        for (let tick = 0; tick < 50 && !(current && history); tick++) {
+          current ??= backend.match(
+            `/api/vehicles/${id}/ownerships/current`,
+          )[0];
+          history ??= backend.match(`/api/vehicles/${id}/ownerships`)[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        current?.flush(
+          { status: 404, errorCode: 'Ownership.NoVerifiedOwner' },
+          { status: 404, statusText: 'Not Found' },
+        );
+        history?.flush({
+          items: [],
+          page: 1,
+          pageSize: 20,
+          totalCount: 0,
+          totalPages: 0,
+        });
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        const trail = Array.from(
+          page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+        ).map((item) => item.textContent?.trim());
+        expect(trail).toEqual(['Phương tiện', '51C12345']);
+        expect(text('main h1')).toBe('51C12345');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `Chi tiết phương tiện | ${APP_TITLE}`,
+        );
+        expect(text('aside a.active')).toBe('Vehicles');
+      });
+
+      it('lazy-loads the vehicle edit page under the vehicle, named by its plate', async () => {
+        const id = '0193a8c0-0000-7000-8000-0000000000f1';
+        await signInAndOpen(`/vehicles/${id}/edit`);
+
+        const backend = TestBed.inject(HttpTestingController);
+        let vehicle;
+        let masterData;
+        for (let tick = 0; tick < 50 && !(vehicle && masterData); tick++) {
+          vehicle ??= backend.match(`/api/vehicles/${id}`)[0];
+          masterData ??= backend.match('/api/vehicle-types')[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        vehicle?.flush(aVehicle({ id, licensePlate: '51C12345' }));
+        masterData?.flush(someVehicleMasterData());
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        expect(page().querySelector('fp-vehicle-edit-page')).not.toBeNull();
+        expect(page().querySelector('fp-vehicle-detail-page')).toBeNull();
+        const trail = Array.from(
+          page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+        ).map((item) => item.textContent?.trim());
+        expect(trail).toEqual(['Phương tiện', '51C12345', 'Chỉnh sửa']);
+        expect(text('main h1')).toBe('Chỉnh sửa phương tiện');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `Chỉnh sửa phương tiện | ${APP_TITLE}`,
+        );
+        expect(text('aside a.active')).toBe('Vehicles');
+      });
+
+      it('lazy-loads vehicle registration at /vehicles/new, not as a vehicle id', async () => {
+        await signInAndOpen('/vehicles/new');
+        const backend = TestBed.inject(HttpTestingController);
+        let masterData;
+        for (let tick = 0; tick < 50 && !masterData; tick++) {
+          masterData = backend.match('/api/vehicle-types')[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        masterData?.flush(someVehicleMasterData());
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        expect(page().querySelector('fp-vehicle-register-page')).not.toBeNull();
+        expect(page().querySelector('fp-vehicle-detail-page')).toBeNull();
+        expect(
+          backend.match((r) => r.url === '/api/vehicles/new'),
+        ).toHaveLength(0);
+        const trail = Array.from(
+          page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+        ).map((item) => item.textContent?.trim());
+        expect(trail).toEqual(['Phương tiện', 'Đăng ký phương tiện']);
+        expect(text('main h1')).toBe('Đăng ký phương tiện');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `Đăng ký phương tiện | ${APP_TITLE}`,
+        );
+        expect(text('aside a.active')).toBe('Vehicles');
+      });
     });
 
     it('shows the Not Found page inside the shell for unknown URLs', async () => {

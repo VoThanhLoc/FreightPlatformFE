@@ -1,0 +1,175 @@
+<fp-ui-page-container [heading]="heading()">
+  <a
+    pButton
+    pageActions
+    routerLink="/vehicles"
+    [queryParams]="listQueryParams"
+    [text]="true"
+    class="back"
+  >
+    <i class="pi pi-arrow-left" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>Về danh sách phương tiện</span>
+  </a>
+  @if (canEdit()) {
+  <a pButton pageActions routerLink="edit" [state]="editState" class="edit">
+    <i class="pi pi-pencil" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>Chỉnh sửa</span>
+  </a>
+  } @for (action of statusActions(); track action.target) {
+  <button
+    pButton
+    pageActions
+    type="button"
+    class="status-action"
+    [attr.data-target]="action.target"
+    [severity]="action.danger ? 'danger' : 'secondary'"
+    [outlined]="true"
+    [disabled]="statusMutation().kind !== 'idle'"
+    (click)="askStatusChange(action)"
+  >
+    <i [class]="action.icon" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>{{ action.label }}</span>
+  </button>
+  } @switch (state().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải thông tin phương tiện…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-search"
+    heading="Không tìm thấy phương tiện"
+    message="Phương tiện không tồn tại hoặc bạn không có quyền truy cập."
+  />
+  } @case ('forbidden') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không có quyền xem phương tiện"
+    message="Vai trò của bạn không cho phép xem thông tin phương tiện này."
+  />
+  } @case ('failed') { @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được thông tin phương tiện"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } } @case ('loaded') { @if (view(); as view) { @if (saved()) {
+  <p class="saved" role="status">
+    <i class="pi pi-check-circle" aria-hidden="true"></i>
+    Đã lưu thay đổi phương tiện.
+  </p>
+  } @if (statusNotice(); as notice) { @switch (notice.kind) { @case ('changed')
+  {
+  <p class="saved status-notice" role="status">
+    <i class="pi pi-check-circle" aria-hidden="true"></i>
+    Đã đổi trạng thái phương tiện. Thông tin dưới đây vừa được tải lại từ máy
+    chủ.
+  </p>
+  } @case ('rejected') {
+  <div class="status-notice rejected" role="alert">
+    <p>
+      <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+      {{ notice.message }}
+    </p>
+    @if (notice.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </div>
+  } @case ('unknown') {
+  <div class="status-notice unknown" role="alert">
+    <p>
+      <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+      Không xác nhận được kết quả đổi trạng thái. Thao tác có thể đã được thực
+      hiện. Hãy tải lại thông tin phương tiện để xem trạng thái hiện tại trước
+      khi thao tác tiếp.
+    </p>
+    @if (notice.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+    <button
+      pButton
+      type="button"
+      size="small"
+      class="reload"
+      (click)="reloadAfterStatusChange()"
+    >
+      <i class="pi pi-refresh" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Tải lại thông tin phương tiện</span>
+    </button>
+  </div>
+  } } } @if (masterDataFailure(); as failure) {
+  <p class="notice" role="alert">
+    <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+    Không tải được danh mục loại xe. {{ failure.message }}
+    <button
+      pButton
+      type="button"
+      [text]="true"
+      size="small"
+      (click)="retryMasterData()"
+    >
+      <span pButtonLabel>Tải lại danh mục</span>
+    </button>
+  </p>
+  }
+
+  <div class="sections">
+    @for (section of sections(); track section.id) {
+    <section
+      class="card"
+      [attr.data-section]="section.id"
+      [attr.aria-labelledby]="'fp-vehicle-' + section.id"
+    >
+      <h2 [id]="'fp-vehicle-' + section.id">{{ section.title }}</h2>
+      <dl class="fields">
+        @for (field of section.fields; track field.label) {
+        <div class="field">
+          <dt>{{ field.label }}</dt>
+          <dd>
+            @if (field.value === null) {
+            <span class="empty">Chưa cập nhật</span>
+            } @else if (field.status; as status) {
+            <fp-ui-status-tag
+              [status]="status.code"
+              [label]="field.value"
+              [severity]="status.severity"
+            />
+            } @else if (field.code) {
+            <code>{{ field.value }}</code>
+            } @else { {{ field.value }} }
+          </dd>
+        </div>
+        }
+      </dl>
+    </section>
+    }
+  </div>
+
+  @if (vehicle(); as vehicle) {
+  <fp-vehicle-ownership-panel
+    [vehicleId]="vehicle.id"
+    [(historyPage)]="ownershipHistoryPage"
+  />
+  } } } } @if (statusDialog(); as dialog) {
+  <fp-ui-confirm-dialog
+    [open]="true"
+    [heading]="dialog.action.heading"
+    [message]="dialog.summary"
+    [confirmLabel]="dialog.action.confirmLabel"
+    cancelLabel="Hủy"
+    [danger]="dialog.action.danger"
+    [busy]="dialog.running"
+    (confirmed)="confirmStatusChange()"
+    (cancelled)="closeStatusDialog()"
+  >
+    <p class="effect">{{ dialog.action.effect }}</p>
+    @if (dialog.failure; as failure) {
+    <p class="dialog-error" role="alert">{{ failure.message }}</p>
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    } }
+  </fp-ui-confirm-dialog>
+  }
+</fp-ui-page-container>

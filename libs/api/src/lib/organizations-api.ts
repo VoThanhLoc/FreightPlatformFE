@@ -1,4 +1,4 @@
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import {
   AddressRequest,
@@ -24,6 +24,7 @@ import {
 } from '@freight-platform/models';
 import { EMPTY, expand, map, Observable, reduce } from 'rxjs';
 import { API_CONFIG, apiUrl } from './api-config';
+import { query, segment } from './http-params';
 
 /** Largest page the API accepts (`PageRequest.MaxPageSize`). */
 export const MAX_PAGE_SIZE = 100;
@@ -371,22 +372,4 @@ export class OrganizationsApi {
   private member(organizationId: string, memberId: string, rest = ''): string {
     return this.org(organizationId, `/members/${segment(memberId)}${rest}`);
   }
-}
-
-/** One URL path segment; ids and codes can never add path segments. */
-function segment(value: string): string {
-  return encodeURIComponent(value);
-}
-
-/** Query parameters, leaving out the ones that are not set. */
-function query(
-  values: Readonly<Record<string, string | number | undefined | null>>,
-): HttpParams {
-  let params = new HttpParams();
-  for (const [key, value] of Object.entries(values)) {
-    if (value !== undefined && value !== null && value !== '') {
-      params = params.set(key, value);
-    }
-  }
-  return params;
 }

@@ -1,0 +1,155 @@
+<section
+  class="card"
+  data-section="current-ownership"
+  aria-labelledby="fp-vehicle-current-ownership"
+>
+  <h2 id="fp-vehicle-current-ownership">Chủ sở hữu hiện tại</h2>
+  @switch (current().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải thông tin chủ sở hữu…" />
+  } @case ('none') {
+  <fp-ui-empty-state
+    icon="pi pi-id-card"
+    heading="Chưa có chủ sở hữu được xác minh."
+    message="Phương tiện chưa có quyền sở hữu nào được nền tảng xác minh."
+  />
+  } @case ('forbidden') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không có quyền xem chủ sở hữu"
+    message="Bạn không có quyền xem thông tin sở hữu của phương tiện này."
+  />
+  } @case ('failed') { @if (currentFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được thông tin chủ sở hữu"
+    [message]="failure.message"
+    retryLabel="Thử lại"
+    (retry)="retryCurrent()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } } @case ('loaded') { @if (currentFields(); as fields) {
+  <p class="verified">
+    <fp-ui-status-tag
+      status="VERIFIED"
+      label="Đã xác minh"
+      severity="success"
+    />
+  </p>
+  <dl class="fields">
+    @for (field of fields; track field.label) {
+    <div class="field">
+      <dt>{{ field.label }}</dt>
+      <dd>
+        @if (field.code) {
+        <code>{{ field.value }}</code>
+        } @else { {{ field.value }} }
+      </dd>
+    </div>
+    }
+  </dl>
+  } } }
+</section>
+
+@if (history().kind !== 'hidden') {
+<section
+  class="card"
+  data-section="ownership-history"
+  aria-labelledby="fp-vehicle-ownership-history"
+>
+  <h2 id="fp-vehicle-ownership-history">Lịch sử sở hữu</h2>
+  @if (historyFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được lịch sử sở hữu"
+    [message]="failure.message"
+    retryLabel="Thử lại"
+    (retry)="retryHistory()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } @else if (historyResult(); as result) {
+  <div class="results" [attr.aria-busy]="historyBusy() ? 'true' : null">
+    @if (pastLastPage()) {
+    <div class="past-last">
+      <p>Trang này không còn bản ghi nào.</p>
+      <button
+        pButton
+        type="button"
+        size="small"
+        [outlined]="true"
+        (click)="goToPage(1)"
+      >
+        <span pButtonLabel>Về trang đầu</span>
+      </button>
+    </div>
+    } @else if (result.items.length === 0) {
+    <fp-ui-empty-state
+      icon="pi pi-history"
+      heading="Chưa có lịch sử sở hữu"
+      message="Phương tiện chưa có bản ghi sở hữu nào."
+    />
+    } @else {
+    <ol class="records" aria-label="Các bản ghi sở hữu">
+      @for (record of historyRecords(); track record.id) {
+      <li class="record" [attr.data-status]="record.status">
+        <div class="record-head">
+          <fp-ui-status-tag
+            [status]="record.status"
+            [label]="record.statusLabel"
+            [severity]="record.severity"
+          />
+          <span class="claim-type">{{ record.claimType }}</span>
+        </div>
+        <dl class="fields">
+          @for (field of record.fields; track field.label) {
+          <div class="field">
+            <dt>{{ field.label }}</dt>
+            <dd>
+              @if (field.code) {
+              <code>{{ field.value }}</code>
+              } @else { {{ field.value }} }
+            </dd>
+          </div>
+          }
+        </dl>
+      </li>
+      }
+    </ol>
+    } @if (result.totalPages > 1) {
+    <nav class="pager" aria-label="Phân trang lịch sử sở hữu">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="historyBusy() || result.page <= 1 ? 'true' : null"
+        (click)="result.page > 1 && goToPage(result.page - 1)"
+      >
+        <i class="pi pi-angle-left" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Trang trước</span>
+      </button>
+      <span class="page-info">
+        Trang {{ result.page }} / {{ result.totalPages }}
+      </span>
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="
+          historyBusy() || result.page >= result.totalPages ? 'true' : null
+        "
+        (click)="result.page < result.totalPages && goToPage(result.page + 1)"
+      >
+        <span pButtonLabel>Trang sau</span>
+        <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+      </button>
+    </nav>
+    }
+  </div>
+  } @else {
+  <fp-ui-loading-state message="Đang tải lịch sử sở hữu…" />
+  }
+</section>
+}

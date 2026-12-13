@@ -25,6 +25,7 @@
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--fp-space-2);
 
   &:empty {

@@ -1,0 +1,118 @@
+:host {
+  display: block;
+}
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2);
+  align-items: center;
+  margin: 0 0 var(--fp-space-4);
+  color: var(--fp-color-text-muted);
+}
+
+.saved {
+  display: flex;
+  gap: var(--fp-space-2);
+  align-items: center;
+  margin: 0 0 var(--fp-space-4);
+  padding: var(--fp-space-3) var(--fp-space-4);
+  color: var(--fp-color-success, var(--fp-color-primary));
+  border: 1px solid currentcolor;
+  border-radius: var(--fp-radius-md);
+}
+
+.status-notice.rejected,
+.status-notice.unknown {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-2);
+  align-items: flex-start;
+  margin: 0 0 var(--fp-space-4);
+  padding: var(--fp-space-3) var(--fp-space-4);
+  border: 1px solid var(--fp-color-danger, currentcolor);
+  border-radius: var(--fp-radius-md);
+
+  p {
+    margin: 0;
+  }
+}
+
+.effect {
+  margin: var(--fp-space-3) 0 0;
+  color: var(--fp-color-text-muted);
+}
+
+.dialog-error {
+  margin: var(--fp-space-3) 0 0;
+  color: var(--fp-color-danger, currentcolor);
+}
+
+.sections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fp-space-4);
+}
+
+.card {
+  min-width: 0;
+  padding: var(--fp-space-5) var(--fp-space-6);
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  h2 {
+    margin: 0 0 var(--fp-space-4);
+    font-size: var(--fp-font-size-base);
+    font-weight: var(--fp-font-weight-semibold);
+  }
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-3);
+  margin: 0;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: var(--fp-space-3);
+
+  dt {
+    color: var(--fp-color-text-muted);
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.empty {
+  color: var(--fp-color-text-muted);
+  font-style: italic;
+}
+
+.trace {
+  margin: 0;
+  color: var(--fp-color-text-muted);
+  font-size: var(--fp-font-size-sm);
+}
+
+// Phones and narrow tablets: one column, labels above values.
+@media (max-width: 48rem) {
+  .sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card {
+    padding: var(--fp-space-4);
+  }
+
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--fp-space-1);
+  }
+}

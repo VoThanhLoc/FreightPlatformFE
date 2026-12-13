@@ -8,3 +8,4 @@ export * from './lib/auth-api';
 export * from './lib/identity-users-api';
 export * from './lib/organizations-api';
 export * from './lib/session-errors';
+export * from './lib/vehicles-api';

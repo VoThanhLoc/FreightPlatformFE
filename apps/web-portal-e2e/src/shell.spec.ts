@@ -37,13 +37,13 @@ test.describe('application shell', () => {
 
     await expect(page).toHaveURL(/\/vehicles$/);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-      'Vehicles',
+      'Phương tiện',
     );
     await expect(
       page
         .getByRole('navigation', { name: 'Breadcrumb' })
         .locator('[aria-current="page"]'),
-    ).toHaveText('Vehicles');
+    ).toHaveText('Phương tiện');
   });
 
   test('collapses the desktop sidebar to an icon rail', async ({ page }) => {

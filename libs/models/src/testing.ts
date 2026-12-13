@@ -1,6 +1,7 @@
 // Test fixtures for @freight-platform/models (import from
 // `@freight-platform/models/testing` in specs only). Shapes follow the real
-// FreightPlatformBE DTOs: BrowserAuthResponse, UserDto, OrganizationDto, PagedResult.
+// FreightPlatformBE DTOs: BrowserAuthResponse, UserDto, OrganizationDto, PagedResult,
+// VehicleDto, VehicleSummaryDto, VehicleMasterDataDto, OwnershipDto.
 import { AuthTokens, UserAccount } from './lib/identity';
 import {
   Organization,
@@ -12,6 +13,13 @@ import {
   OrganizationRole,
   PagedResult,
 } from './lib/organizations';
+import {
+  Vehicle,
+  VehicleMasterData,
+  VehicleOwnership,
+  VehiclePermissions,
+  VehicleSummary,
+} from './lib/vehicles';
 
 /** Unsigned JWT with the given `iat`/`exp` (seconds). Only its shape matters to the client. */
 export function aJwt(
@@ -355,6 +363,124 @@ export function aDocument(
     rejectionReason: null,
     createdAt: '2026-12-02T08:00:00+00:00',
     updatedAt: '2026-12-02T08:00:00+00:00',
+    ...overrides,
+  };
+}
+
+/** Every vehicle permission: an active managing party with OWNER-level rights. */
+export const MANAGER_VEHICLE_PERMISSIONS: readonly string[] = [
+  VehiclePermissions.VehicleRead,
+  VehiclePermissions.VehicleManage,
+  VehiclePermissions.DocumentRead,
+  VehiclePermissions.OwnershipManage,
+  VehiclePermissions.AgreementRead,
+  VehiclePermissions.AgreementManage,
+];
+/** The read permissions: an operating party, or a managing party that is not active. */
+export const READ_VEHICLE_PERMISSIONS: readonly string[] = [
+  VehiclePermissions.VehicleRead,
+  VehiclePermissions.DocumentRead,
+  VehiclePermissions.AgreementRead,
+];
+
+export function aVehicle(overrides: Partial<Vehicle> = {}): Vehicle {
+  return {
+    id: '0193a8c0-0000-7000-8000-0000000000f1',
+    vehicleCode: 'VH-000001',
+    licensePlate: '51C12345',
+    vehicleType: 'TRUCK',
+    bodyType: 'BOX',
+    manufacturer: null,
+    model: null,
+    manufactureYear: null,
+    color: null,
+    designGrossWeight: 15000,
+    payloadCapacity: 8000,
+    length: 9.5,
+    width: 2.45,
+    height: 3.2,
+    volume: null,
+    hasTrailer: false,
+    trailerType: null,
+    trailerGrossWeight: null,
+    transmissionType: null,
+    specialVehicleType: null,
+    status: 'ACTIVE',
+    ownershipStatus: 'PENDING_VERIFICATION',
+    relation: 'MANAGER',
+    // What the API lists for the user's own vehicle (an active managing party).
+    permissions: MANAGER_VEHICLE_PERMISSIONS,
+    createdAt: '2026-12-01T08:00:00+00:00',
+    updatedAt: '2026-12-01T08:00:00+00:00',
+    ...overrides,
+  };
+}
+
+export function aVehicleSummary(
+  overrides: Partial<VehicleSummary> = {},
+): VehicleSummary {
+  return {
+    id: '0193a8c0-0000-7000-8000-0000000000f1',
+    vehicleCode: 'VH-000001',
+    licensePlate: '51C12345',
+    vehicleType: 'TRUCK',
+    bodyType: 'BOX',
+    status: 'ACTIVE',
+    relation: 'MANAGER',
+    updatedAt: '2026-12-01T08:00:00+00:00',
+    ...overrides,
+  };
+}
+
+/** A small master data set for tests only; the app always reads it from the API. */
+export function someVehicleMasterData(): VehicleMasterData {
+  return {
+    vehicleTypes: [
+      {
+        code: 'TRUCK',
+        name: 'Xe tải',
+        isActive: true,
+        requiresBodyType: true,
+        supportsTrailer: true,
+        compatibleBodyTypes: ['BOX', 'FLATBED'],
+      },
+      {
+        code: 'TRACTOR',
+        name: 'Đầu kéo',
+        isActive: true,
+        requiresBodyType: false,
+        supportsTrailer: true,
+        compatibleBodyTypes: [],
+      },
+    ],
+    bodyTypes: [
+      { code: 'BOX', name: 'Thùng kín', isActive: true },
+      { code: 'FLATBED', name: 'Thùng lửng', isActive: false },
+    ],
+  };
+}
+
+/** An `OwnershipDto`: by default the registration claim of a user, pending verification. */
+export function aVehicleOwnership(
+  overrides: Partial<VehicleOwnership> = {},
+): VehicleOwnership {
+  return {
+    id: '0193a8c0-0000-7000-8000-0000000000b1',
+    vehicleId: '0193a8c0-0000-7000-8000-0000000000f1',
+    ownerType: 'USER',
+    ownerUserId: '0193a8c0-0000-7000-8000-0000000000a1',
+    ownerOrganizationId: null,
+    claimType: 'REGISTRATION',
+    ownershipStartDate: '2026-12-01',
+    ownershipEndDate: null,
+    status: 'PENDING_VERIFICATION',
+    supportingDocumentId: null,
+    requestedByUserId: '0193a8c0-0000-7000-8000-0000000000a1',
+    verifiedAt: null,
+    verifiedByUserId: null,
+    rejectionReason: null,
+    createdAt: '2026-12-01T08:00:00+00:00',
+    updatedAt: '2026-12-01T08:00:00+00:00',
     ...overrides,
   };
 }

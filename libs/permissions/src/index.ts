@@ -6,3 +6,4 @@ export * from './lib/guards';
 export * from './lib/if-allowed';
 export * from './lib/if-organization-allowed';
 export * from './lib/organization-access';
+export * from './lib/vehicle-access';

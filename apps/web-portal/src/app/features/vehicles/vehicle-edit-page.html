@@ -1,0 +1,406 @@
+<fp-ui-page-container
+  [heading]="heading"
+  [description]="vehicle()?.licensePlate ?? ''"
+>
+  @switch (state().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải thông tin phương tiện…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-search"
+    heading="Không tìm thấy phương tiện"
+    message="Phương tiện không tồn tại hoặc bạn không có quyền truy cập."
+  >
+    <a pButton routerLink="/vehicles" [outlined]="true">
+      <span pButtonLabel>Về danh sách phương tiện</span>
+    </a>
+  </fp-ui-empty-state>
+  } @case ('forbidden') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không có quyền xem phương tiện"
+    message="Vai trò của bạn không cho phép xem thông tin phương tiện này."
+  >
+    <a pButton routerLink="/vehicles" [outlined]="true">
+      <span pButtonLabel>Về danh sách phương tiện</span>
+    </a>
+  </fp-ui-empty-state>
+  } @case ('failed') { @if (loadFailure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được thông tin phương tiện"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="reload()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+    <a pButton [routerLink]="detailLink()" [state]="listState" [text]="true">
+      <span pButtonLabel>Về chi tiết phương tiện</span>
+    </a>
+  </fp-ui-error-state>
+  } } @case ('blocked') { @if (blocked(); as blocked) {
+  <fp-ui-empty-state
+    icon="pi pi-ban"
+    [heading]="blocked.heading"
+    [message]="blocked.message"
+  >
+    <a
+      pButton
+      class="to-detail"
+      [routerLink]="detailLink()"
+      [state]="listState"
+      [outlined]="true"
+    >
+      <span pButtonLabel>Về chi tiết phương tiện</span>
+    </a>
+  </fp-ui-empty-state>
+  } } @case ('editable') { @if (vehicle(); as vehicle) { @switch (master().kind)
+  { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải danh mục loại xe…" />
+  } @case ('failed') {
+  <fp-ui-error-state
+    heading="Không tải được danh mục loại xe"
+    [message]="'Cần danh mục loại xe để chỉnh sửa phương tiện. ' + (masterFailure()?.message ?? '')"
+    retryLabel="Tải lại danh mục"
+    (retry)="retryMasterData()"
+  >
+    <a pButton [routerLink]="detailLink()" [state]="listState" [text]="true">
+      <span pButtonLabel>Về chi tiết phương tiện</span>
+    </a>
+  </fp-ui-error-state>
+  } @case ('loaded') {
+  <form
+    class="form"
+    [formGroup]="form"
+    (ngSubmit)="submit()"
+    novalidate
+    [attr.aria-busy]="submitting() ? 'true' : null"
+  >
+    @if (failure(); as failure) {
+    <div class="alert" role="alert">
+      <i class="pi pi-exclamation-circle" aria-hidden="true"></i>
+      <div class="alert-body">
+        <p class="alert-message">{{ failure.message }}</p>
+        @if (failure.error.traceId; as traceId) {
+        <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+        } @if (needsReload()) {
+        <button
+          pButton
+          type="button"
+          class="reload"
+          [outlined]="true"
+          size="small"
+          (click)="reload()"
+        >
+          <span pButtonLabel>Tải lại thông tin phương tiện</span>
+        </button>
+        } @else if (failure.retryable) {
+        <button
+          pButton
+          type="button"
+          class="retry"
+          [outlined]="true"
+          size="small"
+          (click)="submit()"
+        >
+          <span pButtonLabel>Thử lại</span>
+        </button>
+        }
+      </div>
+    </div>
+    }
+
+    <section class="section identity" aria-labelledby="fp-veh-edit-identity">
+      <h2 id="fp-veh-edit-identity">Thông tin không thể chỉnh sửa</h2>
+      <dl class="summary">
+        <div>
+          <dt>Biển số</dt>
+          <dd class="plate">{{ vehicle.licensePlate }}</dd>
+        </div>
+        <div>
+          <dt>Mã xe</dt>
+          <dd><code>{{ vehicle.vehicleCode }}</code></dd>
+        </div>
+        <div>
+          <dt>Trạng thái</dt>
+          <dd>
+            <fp-ui-status-tag
+              [status]="vehicle.status"
+              [label]="statusLabel(vehicle.status)"
+              [severity]="statusSeverity(vehicle.status)"
+            />
+          </dd>
+        </div>
+      </dl>
+      <p class="note">
+        Hệ thống không phát hiện được chỉnh sửa đồng thời: nếu người khác cũng
+        lưu phương tiện này, lần lưu sau cùng sẽ ghi đè các thay đổi trước đó.
+      </p>
+    </section>
+
+    <fieldset class="section">
+      <legend>Loại xe</legend>
+      <div class="grid">
+        <div class="field">
+          <label [for]="inputId('vehicleType')">
+            Loại xe <span class="required" aria-hidden="true">*</span>
+          </label>
+          <select
+            class="p-inputtext"
+            [id]="inputId('vehicleType')"
+            formControlName="vehicleType"
+            required
+            [attr.aria-invalid]="!!errorFor('vehicleType')"
+            [attr.aria-describedby]="describedBy('vehicleType')"
+          >
+            <option value="" disabled>Chọn loại xe</option>
+            @if (unlistedType(); as unlisted) {
+            <option [value]="unlisted.code" disabled>
+              {{ unlisted.label }}
+            </option>
+            } @for (type of typeOptions(); track type.code) {
+            <option [value]="type.code">{{ optionLabel(type) }}</option>
+            }
+          </select>
+          <fp-ui-field-error
+            [fieldId]="inputId('vehicleType')"
+            [message]="errorFor('vehicleType')"
+          />
+        </div>
+
+        <div class="field">
+          <label [for]="inputId('bodyType')">
+            Loại thùng @if (selectedType()?.requiresBodyType) {
+            <span class="required" aria-hidden="true">*</span>
+            }
+          </label>
+          @if (noBody()) {
+          <p class="inline-note" [id]="inputId('bodyType')">
+            Loại xe này không có thùng hàng.
+          </p>
+          } @else {
+          <select
+            class="p-inputtext"
+            [id]="inputId('bodyType')"
+            formControlName="bodyType"
+            [required]="!!selectedType()?.requiresBodyType"
+            [attr.aria-invalid]="!!errorFor('bodyType')"
+            [attr.aria-describedby]="describedBy('bodyType')"
+          >
+            <option value="" [disabled]="!!selectedType()?.requiresBodyType">
+              {{ selectedType() ? (selectedType()?.requiresBodyType ? 'Chọn loại
+              thùng' : 'Không chọn') : 'Chọn loại xe trước' }}
+            </option>
+            @if (unlistedBody(); as unlisted) {
+            <option [value]="unlisted.code" disabled>
+              {{ unlisted.label }}
+            </option>
+            } @for (body of bodyOptions(); track body.code) {
+            <option [value]="body.code">{{ optionLabel(body) }}</option>
+            }
+          </select>
+          <fp-ui-field-error
+            [fieldId]="inputId('bodyType')"
+            [message]="errorFor('bodyType')"
+          />
+          }
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="section">
+      <legend>
+        Thông số xe <span class="optional">(không bắt buộc)</span>
+      </legend>
+      <div class="grid">
+        @for (item of textFields; track item.field) {
+        <div class="field">
+          <label [for]="inputId(item.field)">{{ item.label }}</label>
+          <input
+            pInputText
+            [id]="inputId(item.field)"
+            type="text"
+            [formControl]="form.controls[item.field]"
+            [attr.inputmode]="item.numeric ? 'numeric' : null"
+            autocomplete="off"
+            [readonly]="submitting()"
+            [attr.aria-invalid]="!!errorFor(item.field)"
+            [attr.aria-describedby]="describedBy(item.field)"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId(item.field)"
+            [message]="errorFor(item.field)"
+          />
+        </div>
+        }
+        <div class="field">
+          <label [for]="inputId('transmissionType')">Hộp số</label>
+          <select
+            class="p-inputtext"
+            [id]="inputId('transmissionType')"
+            formControlName="transmissionType"
+          >
+            <option value="">Không chọn</option>
+            @for (option of transmissionOptions; track option.code) {
+            <option [value]="option.code">{{ option.label }}</option>
+            }
+          </select>
+        </div>
+        <div class="field">
+          <label [for]="inputId('specialVehicleType')"
+            >Loại xe chuyên dùng</label
+          >
+          <select
+            class="p-inputtext"
+            [id]="inputId('specialVehicleType')"
+            formControlName="specialVehicleType"
+          >
+            <option value="">Không phải xe chuyên dùng</option>
+            @for (option of specialOptions; track option.code) {
+            <option [value]="option.code">{{ option.label }}</option>
+            }
+          </select>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="section">
+      <legend>Khối lượng và kích thước</legend>
+      <p class="hint" id="fp-veh-edit-measures-hint">
+        Dùng dấu phẩy hoặc dấu chấm cho phần thập phân, tối đa 2 chữ số; không
+        dùng dấu phân cách hàng nghìn.
+      </p>
+      <div class="grid">
+        @for (item of measureFields; track item.field) {
+        <div class="field">
+          <label [for]="inputId(item.field)">
+            {{ item.label }} ({{ item.unit }}) @if (item.required) {
+            <span class="required" aria-hidden="true">*</span>
+            } @else {
+            <span class="optional">(không bắt buộc)</span>
+            }
+          </label>
+          <input
+            pInputText
+            [id]="inputId(item.field)"
+            type="text"
+            inputmode="decimal"
+            [formControl]="form.controls[item.field]"
+            autocomplete="off"
+            [required]="item.required"
+            [readonly]="submitting()"
+            [attr.aria-invalid]="!!errorFor(item.field)"
+            [attr.aria-describedby]="'fp-veh-edit-measures-hint ' + (describedBy(item.field) ?? '')"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId(item.field)"
+            [message]="errorFor(item.field)"
+          />
+        </div>
+        }
+      </div>
+    </fieldset>
+
+    <fieldset class="section">
+      <legend>Rơ moóc</legend>
+      @if (trailerUnsupported()) {
+      <p class="inline-note">Loại xe này không đăng ký kèm rơ moóc.</p>
+      } @else {
+      <label class="choice" [for]="inputId('hasTrailer')">
+        <input
+          type="checkbox"
+          [id]="inputId('hasTrailer')"
+          formControlName="hasTrailer"
+          [attr.aria-invalid]="!!errorFor('hasTrailer')"
+          [attr.aria-describedby]="describedBy('hasTrailer')"
+        />
+        Xe có kéo rơ moóc
+      </label>
+      <fp-ui-field-error
+        [fieldId]="inputId('hasTrailer')"
+        [message]="errorFor('hasTrailer')"
+      />
+      } @if (hasTrailer()) {
+      <div class="grid trailer">
+        <div class="field">
+          <label [for]="inputId('trailerType')">
+            Loại rơ moóc <span class="required" aria-hidden="true">*</span>
+          </label>
+          <select
+            class="p-inputtext"
+            [id]="inputId('trailerType')"
+            formControlName="trailerType"
+            required
+            [attr.aria-invalid]="!!errorFor('trailerType')"
+            [attr.aria-describedby]="describedBy('trailerType')"
+          >
+            <option value="" disabled>Chọn loại rơ moóc</option>
+            @for (option of trailerTypeOptions; track option.code) {
+            <option [value]="option.code">{{ option.label }}</option>
+            }
+          </select>
+          <fp-ui-field-error
+            [fieldId]="inputId('trailerType')"
+            [message]="errorFor('trailerType')"
+          />
+        </div>
+        <div class="field">
+          <label [for]="inputId('trailerGrossWeight')">
+            Khối lượng rơ moóc (kg)
+            <span class="required" aria-hidden="true">*</span>
+          </label>
+          <input
+            pInputText
+            [id]="inputId('trailerGrossWeight')"
+            type="text"
+            inputmode="decimal"
+            formControlName="trailerGrossWeight"
+            autocomplete="off"
+            required
+            [readonly]="submitting()"
+            [attr.aria-invalid]="!!errorFor('trailerGrossWeight')"
+            [attr.aria-describedby]="describedBy('trailerGrossWeight')"
+          />
+          <fp-ui-field-error
+            [fieldId]="inputId('trailerGrossWeight')"
+            [message]="errorFor('trailerGrossWeight')"
+          />
+        </div>
+      </div>
+      }
+    </fieldset>
+
+    <div class="form-actions">
+      <a
+        pButton
+        [routerLink]="detailLink()"
+        [state]="listState"
+        [text]="true"
+        class="cancel"
+      >
+        <span pButtonLabel>Hủy</span>
+      </a>
+      <!-- aria-disabled, not disabled: a focused button keeps focus. -->
+      <button
+        pButton
+        type="submit"
+        class="submit"
+        [attr.aria-disabled]="saveBlocked() ? 'true' : null"
+        [attr.aria-describedby]="unchanged() ? 'fp-veh-edit-unchanged' : null"
+      >
+        @if (submitting()) {
+        <i class="pi pi-spin pi-spinner" pButtonIcon aria-hidden="true"></i>
+        }
+        <span pButtonLabel
+          >{{ submitting() ? 'Đang lưu…' : 'Lưu thay đổi' }}</span
+        >
+      </button>
+    </div>
+    @if (unchanged()) {
+    <p class="hint unchanged" id="fp-veh-edit-unchanged">
+      Chưa có thay đổi nào để lưu.
+    </p>
+    }
+  </form>
+  } } } } }
+</fp-ui-page-container>

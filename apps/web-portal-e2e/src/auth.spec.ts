@@ -30,7 +30,7 @@ test.describe('authentication', () => {
 
     await expect(page).toHaveURL(/\/vehicles$/);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-      'Vehicles',
+      'Phương tiện',
     );
     expect(api.loginBodies).toEqual([
       {

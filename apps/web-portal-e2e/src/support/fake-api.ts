@@ -10,10 +10,15 @@ import {
   type OrganizationInvitation,
   type OrganizationMember,
   type UserAccount,
+  type Vehicle,
+  type VehicleMasterData,
+  type VehicleOwnership,
+  type VehicleSummary,
 } from '@freight-platform/models';
 import {
   aMembership,
   aPage,
+  aVehicle,
   someTokens,
   theDefaultOrganizationRoles,
 } from '@freight-platform/models/testing';
@@ -110,6 +115,200 @@ const modelInvalid = (route: Route) =>
     contentType: 'application/problem+json',
     json: { status: 400, errors: { request: ['Invalid.'] }, traceId: 'e2e' },
   });
+/**
+ * `VehicleAccess.EffectivePermissions` of FreightPlatformBE, written here on
+ * its own (in `VehiclePermissions.All` order): an active managing party with
+ * OWNER or ADMIN rights holds every code; an operating party the read codes.
+ */
+const FAKE_MANAGE_ALL = [
+  'VEHICLES.VEHICLE.READ',
+  'VEHICLES.VEHICLE.MANAGE',
+  'VEHICLES.DOCUMENT.READ',
+  'VEHICLES.OWNERSHIP.MANAGE',
+  'VEHICLES.AGREEMENT.READ',
+  'VEHICLES.AGREEMENT.MANAGE',
+];
+const FAKE_READ_ONLY = [
+  'VEHICLES.VEHICLE.READ',
+  'VEHICLES.DOCUMENT.READ',
+  'VEHICLES.AGREEMENT.READ',
+];
+/** A model validation failure listing the properties, keyed like ASP.NET. */
+const modelErrors = (route: Route, keys: readonly string[]) =>
+  route.fulfill({
+    status: 400,
+    contentType: 'application/problem+json',
+    json: {
+      status: 400,
+      title: 'One or more validation errors occurred.',
+      errors: Object.fromEntries(keys.map((key) => [key, ['Invalid.']])),
+      traceId: 'e2e',
+    },
+  });
+const pascal = (key: string) => key.charAt(0).toUpperCase() + key.slice(1);
+/** A `DateOnly` System.Text.Json reads: a real `yyyy-MM-dd` date. */
+const isIsoDate = (value: string) => {
+  const date = new Date(`${value}T00:00:00Z`);
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().startsWith(value)
+  );
+};
+/** Vehicle properties that are not part of its specification. */
+type NonSpecificationKey =
+  | 'id'
+  | 'vehicleCode'
+  | 'licensePlate'
+  | 'status'
+  | 'ownershipStatus'
+  | 'relation'
+  | 'permissions'
+  | 'createdAt'
+  | 'updatedAt';
+/**
+ * Model binding and `[Required]` / `[StringLength]` of
+ * `VehicleSpecificationRequest` (shared by register and update): every
+ * failing property is added to `invalid`, keyed like ASP.NET.
+ */
+function bindSpecification(
+  spec: Record<string, unknown> | null,
+  invalid: string[],
+): void {
+  if (!spec) {
+    invalid.push('Specification');
+    return;
+  }
+  const str = (key: string, max: number, required: boolean) => {
+    const name = `Specification.${pascal(key)}`;
+    const value = spec[key];
+    if (!bindsToString(value)) {
+      invalid.push(`$.specification.${key}`);
+    } else if (
+      required &&
+      (value === undefined || value === null || value === '')
+    ) {
+      invalid.push(name);
+    } else if (typeof value === 'string' && value.length > max) {
+      invalid.push(name);
+    }
+  };
+  const num = (key: string, required: boolean, integer = false) => {
+    const value = spec[key];
+    if (value === undefined || value === null) {
+      if (required) invalid.push(`Specification.${pascal(key)}`);
+    } else if (
+      typeof value !== 'number' ||
+      (integer && !Number.isInteger(value))
+    ) {
+      invalid.push(`$.specification.${key}`);
+    }
+  };
+  str('vehicleType', 40, true);
+  for (const [key, max] of [
+    ['bodyType', 40],
+    ['manufacturer', 100],
+    ['model', 100],
+    ['color', 50],
+    ['trailerType', 40],
+    ['transmissionType', 40],
+    ['specialVehicleType', 40],
+  ] as const) {
+    str(key, max, false);
+  }
+  num('manufactureYear', false, true);
+  for (const key of [
+    'designGrossWeight',
+    'payloadCapacity',
+    'length',
+    'width',
+    'height',
+  ]) {
+    num(key, true);
+  }
+  num('volume', false);
+  num('trailerGrossWeight', false);
+  if (
+    spec['hasTrailer'] !== undefined &&
+    typeof spec['hasTrailer'] !== 'boolean'
+  ) {
+    invalid.push('$.specification.hasTrailer');
+  }
+}
+/**
+ * `MasterDataSeed` of FreightPlatformBE (types and bodies in sort order, the
+ * names as seeded), written here on its own.
+ */
+export const SEEDED_VEHICLE_MASTER_DATA: VehicleMasterData = (() => {
+  const all = [
+    'CONTAINER',
+    'FLATBED',
+    'BOX',
+    'REFRIGERATED',
+    'TANKER',
+    'DUMP',
+    'CURTAIN_SIDE',
+    'OTHER',
+  ];
+  const sorted = (codes: string[]) => [...codes].sort();
+  const type = (
+    code: string,
+    name: string,
+    requiresBodyType: boolean,
+    supportsTrailer: boolean,
+    compatible: string[],
+  ) => ({
+    code,
+    name,
+    isActive: true,
+    requiresBodyType,
+    supportsTrailer,
+    compatibleBodyTypes: sorted(compatible),
+  });
+  return {
+    vehicleTypes: [
+      type(
+        'TRUCK',
+        'Truck',
+        true,
+        true,
+        all.filter((b) => b !== 'CONTAINER'),
+      ),
+      type('TRACTOR', 'Tractor unit', false, true, []),
+      type('TRAILER', 'Trailer', true, false, all),
+      type('VAN', 'Van', true, false, ['BOX', 'REFRIGERATED', 'OTHER']),
+      type('PICKUP', 'Pickup', true, false, ['FLATBED', 'BOX', 'OTHER']),
+      type('OTHER', 'Other', false, true, all),
+    ],
+    bodyTypes: [
+      ['CONTAINER', 'Container carrier'],
+      ['FLATBED', 'Flatbed'],
+      ['BOX', 'Box'],
+      ['REFRIGERATED', 'Refrigerated'],
+      ['TANKER', 'Tanker'],
+      ['DUMP', 'Dump'],
+      ['CURTAIN_SIDE', 'Curtain side'],
+      ['OTHER', 'Other'],
+    ].map(([code, name]) => ({ code, name, isActive: true })),
+  };
+})();
+
+/** `EnumCode.TryParse<VehicleStatus>`: trimmed, any case. */
+const VEHICLE_STATUS_CODES = ['ACTIVE', 'INACTIVE', 'DECOMMISSIONED'];
+/** `MasterDataCode.Normalize`: trimmed, upper-cased, 2–40 of A-Z, 0-9, _. */
+const fakeMasterCode = (input: string) => {
+  const value = input.trim().toUpperCase();
+  return /^[A-Z0-9_]{2,40}$/.test(value) ? value : null;
+};
+/** `NormalizePlateSearch`: separators dropped, 1–12 ASCII letters or digits. */
+const fakePlateSearch = (input: string) => {
+  const value = input
+    .trim()
+    .toUpperCase()
+    .replace(/[ ._-]/g, '');
+  return /^[A-Z0-9]{1,12}$/.test(value) ? value : null;
+};
+
 /** A JSON value System.Text.Json binds to `string?` (absent, null or a string). */
 const bindsToString = (value: unknown) =>
   value === undefined || value === null || typeof value === 'string';
@@ -216,6 +415,101 @@ const bindsToString = (value: unknown) =>
  *     `OfType<string>()` does). No body is read, so no model validation.
  *   Only requests that pass every check meet an `invitationCreateFailures`
  *   or `invitationRevokeFailures` entry.
+ *
+ * - answers `GET /api/vehicle-types` (any signed-in user; 401 otherwise)
+ *   with `vehicleMasterData`, by default the backend's seed
+ *   (`SEEDED_VEHICLE_MASTER_DATA`, its English names included).
+ * - lists vehicles (`GET /api/vehicles`) like VehicleQueriesHandler.ListAsync:
+ *   401; a model-binding 400 without a code for a `page` or `pageSize`
+ *   that is not an Int32; then 400 `Paging.Invalid` (page 1–100000, size
+ *   1–100, defaults 1 and 20), `Vehicle.StatusInvalid` (trimmed, any
+ *   case; blank means no filter), `Vehicle.VehicleTypeUnknown` and
+ *   `.BodyTypeUnknown` (normalized, looked up in `vehicleMasterData`,
+ *   inactive ones included), `Vehicle.LicensePlateInvalid` for a
+ *   `licensePlate` that is present but normalizes to nothing valid (an
+ *   empty one too); only a request that passes them all meets a
+ *   `vehicleListFailures` entry. Then the caller's vehicles from
+ *   `vehiclesByUser` (the API derives them from ownerships and
+ *   agreements; the fake is told), filtered (plate prefix), ordered by plate
+ *   then id, one page.
+ *
+ * - reads one vehicle (`GET /api/vehicles/{id}`) like
+ *   VehicleQueriesHandler.GetAsync: a bare 404 for an id that is not a GUID
+ *   (the route constraint, before authentication), 401, 403
+ *   `Vehicle.Forbidden` for a vehicle in `unreadableVehicles`, 404
+ *   `Vehicle.NotFound` for one the caller has no relation to (not in their
+ *   `vehiclesByUser`); only then a `vehicleDetailFailures` entry; the
+ *   vehicle from `vehicleDetails` (else built from the summary) with the
+ *   caller's relation and permissions (`vehiclePermissions`, else every
+ *   code for MANAGER and the read codes for OPERATOR).
+ *
+ * - registers a vehicle (`POST /api/vehicles`) like RegisterVehicleHandler:
+ *   401; model binding and `[Required]` / `[StringLength]` of
+ *   RegisterVehicleRequest (400 without a code, `errors` keyed like
+ *   ASP.NET: `LicensePlate`, `Specification.Length`); then 400
+ *   `Vehicle.LicensePlateInvalid` (LicensePlateFormat), `Party.TypeInvalid`,
+ *   403 `Vehicle.OwnerOrganizationNotAllowed` unless the owner is the
+ *   caller or an ACTIVE organization of theirs where they are OWNER or ADMIN
+ *   (VehicleRolePolicy), 400 `Vehicle.CodeInvalid`, `.VehicleTypeUnknown`,
+ *   `.BodyTypeUnknown`, the classification codes (inactive type, body
+ *   required / not allowed / incompatible / inactive, trailer not
+ *   supported), the specification codes in VehicleSpecification order, 409
+ *   `Vehicle.LicensePlateInUse` (every vehicle known to the fake and
+ *   `takenPlates`), and last 422 `Ownership.StartInFuture` (after today in
+ *   UTC). Only then a `vehicleRegisterFailures` entry. The vehicle is
+ *   answered 201 with PENDING_VERIFICATION ownership and every permission
+ *   code, and becomes the
+ *   registering user's (relation MANAGER) for the list and detail reads.
+ *
+ * - updates a vehicle (`PUT /api/vehicles/{id}`) like
+ *   VehicleCommandsHandler.UpdateAsync: a bare 404 for an id that is not a
+ *   GUID, 401, model binding of UpdateVehicleRequest (400 `Specification`
+ *   or its properties), 404 `Vehicle.NotFound` without a relation, 403
+ *   `Vehicle.Forbidden` without VEHICLES.VEHICLE.MANAGE in the caller's
+ *   permissions (as `GET` lists them), 422 `Vehicle.PartyNotActive` for a
+ *   vehicle in `inactiveManagerVehicles`; then the same specification
+ *   checks as registration, except that the vehicle's own inactive type or
+ *   body is accepted; 422 `Vehicle.Decommissioned`; only then a
+ *   `vehicleUpdateFailures` entry. The specification is replaced and
+ *   answered 200 with the caller's permissions; list and detail reads show
+ *   it to every user related to the vehicle.
+ *
+ * - changes a vehicle's status (`POST /api/vehicles/{id}/status`) like
+ *   VehicleCommandsHandler.ChangeStatusAsync: a bare 404 for an id that is
+ *   not a GUID, 401, model binding of ChangeVehicleStatusRequest (400
+ *   `Status`: missing, blank or over 40 characters; `$.status` when not a
+ *   string), 400 `Vehicle.StatusInvalid` (not ACTIVE, INACTIVE or
+ *   DECOMMISSIONED, trimmed, any case; before the vehicle is loaded), 404
+ *   `Vehicle.NotFound` without a relation, 403 `Vehicle.Forbidden` without
+ *   VEHICLES.OWNERSHIP.MANAGE for DECOMMISSIONED or VEHICLES.VEHICLE.MANAGE
+ *   otherwise, 422 `Vehicle.PartyNotActive` (`inactiveManagerVehicles`),
+ *   422 `Vehicle.Decommissioned` (final), 422 `Vehicle.StatusUnchanged`;
+ *   only then a `vehicleStatusFailures` entry (409
+ *   `Vehicle.ConcurrentModification` is the API's save conflict). The status
+ *   is changed for list and detail reads of every related user, and answered
+ *   200 with the caller's permissions (decommissioning keeps them, as the
+ *   API does). Decommissioning cancels a pending ownership claim (the
+ *   vehicle's ownership status then reads NOT_VERIFIED), as the domain does.
+ * - reads a vehicle's ownership history (`GET /api/vehicles/{id}/ownerships`)
+ *   like OwnershipHandler.ListHistoryAsync: a bare 404 for an id that is not
+ *   a GUID, 401, 400 `Paging.Invalid` (page 1–100000, size 1–100, defaults
+ *   1 and 20; before the vehicle is loaded), 404 `Vehicle.NotFound` without
+ *   a relation, 403 `Vehicle.Forbidden` unless the caller is the managing
+ *   party with VEHICLES.VEHICLE.READ (an operator always gets 403); only then
+ *   an `ownershipHistoryFailures` entry. Newest first (start date, then
+ *   created). Each request's query string is kept in
+ *   `ownershipHistoryQueries`.
+ * - reads the current ownership (`GET /api/vehicles/{id}/ownerships/current`)
+ *   like OwnershipHandler.GetCurrentAsync: a bare 404 for an id that is not a
+ *   GUID, 401, 404 `Vehicle.NotFound` without a relation, 403
+ *   `Vehicle.Forbidden` without VEHICLES.VEHICLE.READ (manager or operator);
+ *   only then an `ownershipCurrentFailures` entry; the VERIFIED record, else
+ *   404 `Ownership.NoVerifiedOwner`.
+ *   The records come from `vehicleOwnerships` (by vehicle id). A vehicle
+ *   without an entry gets one record made from its ownership status (VERIFIED,
+ *   PENDING_VERIFICATION, or CANCELLED for NOT_VERIFIED): a registration claim
+ *   owned by the user who manages it. Registration adds a pending claim of the
+ *   chosen owner. Owners are ids only: the API returns no names.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -351,6 +645,98 @@ export class FakeApi {
     [];
   /** Query string of each `GET /api/organizations` answered, in order. */
   readonly organizationListQueries: string[] = [];
+  /**
+   * The vehicles each user (by id) manages or operates, with their relation,
+   * as the API's read store would find them. Nobody has any by default.
+   */
+  readonly vehiclesByUser: Record<string, VehicleSummary[]> = {};
+  /**
+   * Full vehicles by id for `GET /api/vehicles/{id}`. A vehicle in
+   * `vehiclesByUser` without an entry here is read as `aVehicle` with
+   * that summary's fields.
+   */
+  readonly vehicleDetails: Record<string, Vehicle> = {};
+  /**
+   * Vehicles (by id) each user is related to but may not read (an
+   * organization role without VEHICLE.READ): 403 `Vehicle.Forbidden`.
+   */
+  readonly unreadableVehicles: Record<string, string[]> = {};
+  /**
+   * The permissions the API lists for a user (by id) on a vehicle (by id),
+   * when they differ from the default: every code for a MANAGER relation (an
+   * active managing party with OWNER or ADMIN rights), the read codes for an
+   * OPERATOR. `vehicleDetails` entries never decide them.
+   */
+  readonly vehiclePermissions: Record<string, Record<string, string[]>> = {};
+  /** Ids of every `GET /api/vehicles/{id}`, in order. */
+  readonly vehicleDetailRequests: string[] = [];
+  /** Failures for detail requests that pass every check, in order. */
+  readonly vehicleDetailFailures: { status: number; errorCode?: string }[] = [];
+  /** The master data `GET /api/vehicle-types` returns. */
+  vehicleMasterData: VehicleMasterData = SEEDED_VEHICLE_MASTER_DATA;
+  /** Query strings of every `GET /api/vehicles`, in order. */
+  readonly vehicleListQueries: string[] = [];
+  /** Failures for list requests that pass every check, in order. */
+  readonly vehicleListFailures: { status: number; errorCode?: string }[] = [];
+  /** Bodies of every `POST /api/vehicles`, in order. */
+  readonly vehicleRegisterBodies: unknown[] = [];
+  /**
+   * Failures for registrations that pass every check, in order. With
+   * `applied: true` the vehicle is registered first (the answer is lost
+   * after the server committed).
+   */
+  readonly vehicleRegisterFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Bodies of every `PUT /api/vehicles/{id}`, in order. */
+  readonly vehicleUpdateBodies: unknown[] = [];
+  /**
+   * Failures for updates that pass every check, in order. With
+   * `applied: true` the vehicle is updated first (the answer is lost after
+   * the server committed).
+   */
+  readonly vehicleUpdateFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Bodies of every `POST /api/vehicles/{id}/status`, in order. */
+  readonly vehicleStatusBodies: unknown[] = [];
+  /**
+   * Failures for status changes that pass every check, in order. With
+   * `applied: true` the status is changed first (the answer is lost after
+   * the server committed).
+   */
+  readonly vehicleStatusFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Vehicles (by id) whose managing party is not active (422). */
+  readonly inactiveManagerVehicles: string[] = [];
+  /**
+   * The ownership records of each vehicle (by id, any order). A vehicle without
+   * an entry gets one made from its ownership status when first read.
+   */
+  readonly vehicleOwnerships: Record<string, VehicleOwnership[]> = {};
+  /** Query strings of every `GET /api/vehicles/{id}/ownerships`, in order. */
+  readonly ownershipHistoryQueries: string[] = [];
+  /** Vehicle ids of every `GET /api/vehicles/{id}/ownerships/current`, in order. */
+  readonly ownershipCurrentRequests: string[] = [];
+  /** Failures for the next history reads, after the API's own checks. */
+  readonly ownershipHistoryFailures: { status: number; errorCode?: string }[] =
+    [];
+  /** Failures for the next current-ownership reads, after its own checks. */
+  readonly ownershipCurrentFailures: { status: number; errorCode?: string }[] =
+    [];
+  /** Plates already registered by someone the caller cannot see. */
+  readonly takenPlates: string[] = [];
+  /** How many times the master data was requested. */
+  masterDataRequests = 0;
+  /** Statuses to answer master data requests with, in order. */
+  readonly masterDataFailures: number[] = [];
   private currentRefreshToken: string | null = null;
   private issued = 0;
   /** The account of the browser's session (the cookie). */
@@ -416,6 +802,37 @@ export class FakeApi {
         await this.deleteCookie(page);
         return route.fulfill({ status: 204 });
       }
+    }
+    if (path === '/api/vehicle-types' && request.method() === 'GET') {
+      return this.vehicleTypes(route);
+    }
+    if (path === '/api/vehicles' && request.method() === 'GET') {
+      return this.listVehicles(route);
+    }
+    if (path === '/api/vehicles' && request.method() === 'POST') {
+      return this.registerVehicle(route);
+    }
+    const vehicle = /^\/api\/vehicles\/([^/]+)$/.exec(path);
+    if (vehicle && request.method() === 'GET') {
+      return this.getVehicle(route, decodeURIComponent(vehicle[1]));
+    }
+    if (vehicle && request.method() === 'PUT') {
+      return this.updateVehicle(route, decodeURIComponent(vehicle[1]));
+    }
+    const ownerships =
+      /^\/api\/vehicles\/([^/]+)\/ownerships(\/current)?$/.exec(path);
+    if (ownerships && request.method() === 'GET') {
+      const vehicleId = decodeURIComponent(ownerships[1]);
+      return ownerships[2]
+        ? this.currentOwnership(route, vehicleId)
+        : this.ownershipHistory(route, vehicleId);
+    }
+    const vehicleStatus = /^\/api\/vehicles\/([^/]+)\/status$/.exec(path);
+    if (vehicleStatus && request.method() === 'POST') {
+      return this.changeVehicleStatus(
+        route,
+        decodeURIComponent(vehicleStatus[1]),
+      );
     }
     if (path === '/api/organizations') {
       this.organizationAuthHeaders.push(request.headers()['authorization']);
@@ -1096,6 +1513,822 @@ export class FakeApi {
       return problem(route, failure.status, failure.errorCode);
     }
     return route.fulfill({ json: { ...result, roles: byRank(result.roles) } });
+  }
+
+  /** Like VehicleTypesController.List (see the class comment). */
+  private vehicleTypes(route: Route) {
+    this.masterDataRequests++;
+    if (!this.ownerOf(route.request().headers()['authorization'])) {
+      return route.fulfill({ status: 401 });
+    }
+    const failure = this.masterDataFailures.shift();
+    if (failure) {
+      return problem(route, failure);
+    }
+    return route.fulfill({ json: this.vehicleMasterData });
+  }
+
+  /** Like VehicleQueriesHandler.GetAsync (see the class comment). */
+  private getVehicle(route: Route, vehicleId: string) {
+    this.vehicleDetailRequests.push(vehicleId);
+    // The route's `{vehicleId:guid}` constraint: no match, a bare 404.
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(route.request().headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const id = vehicleId.toLowerCase();
+    const summary = (this.vehiclesByUser[owner] ?? []).find(
+      (v) => v.id.toLowerCase() === id,
+    );
+    if (this.unreadableVehicles[owner]?.some((v) => v.toLowerCase() === id)) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    if (!summary) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const failure = this.vehicleDetailFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const { relation, ...rest } = summary;
+    return route.fulfill({
+      json: {
+        ...(this.vehicleDetails[summary.id] ?? aVehicle(rest)),
+        relation,
+        permissions:
+          this.vehiclePermissions[owner]?.[summary.id] ??
+          (relation === 'MANAGER' ? FAKE_MANAGE_ALL : FAKE_READ_ONLY),
+      },
+    });
+  }
+
+  /** Like VehicleCommandsHandler.UpdateAsync (see the class comment). */
+  private updateVehicle(route: Route, vehicleId: string) {
+    const request = route.request();
+    let parsed: unknown;
+    try {
+      parsed = request.postDataJSON();
+    } catch {
+      parsed = undefined;
+    }
+    this.vehicleUpdateBodies.push(parsed);
+    // The route's `{vehicleId:guid}` constraint: no match, a bare 404.
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    // [ApiController] model validation runs before the handler.
+    const isObject = (v: unknown): v is Record<string, unknown> =>
+      !!v && typeof v === 'object' && !Array.isArray(v);
+    if (!isObject(parsed)) {
+      return modelErrors(route, ['request']);
+    }
+    const spec = isObject(parsed['specification'])
+      ? parsed['specification']
+      : null;
+    const invalid: string[] = [];
+    bindSpecification(spec, invalid);
+    if (invalid.length || !spec) {
+      return modelErrors(route, invalid);
+    }
+    // VehicleLoader.ForManagerChangeAsync
+    const id = vehicleId.toLowerCase();
+    const summary = (this.vehiclesByUser[owner] ?? []).find(
+      (v) => v.id.toLowerCase() === id,
+    );
+    if (!summary) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const permissionsOf = (relation: string) =>
+      this.vehiclePermissions[owner]?.[summary.id] ??
+      (relation === 'MANAGER' ? FAKE_MANAGE_ALL : FAKE_READ_ONLY);
+    if (!permissionsOf(summary.relation).includes('VEHICLES.VEHICLE.MANAGE')) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    if (this.inactiveManagerVehicles.some((v) => v.toLowerCase() === id)) {
+      return problem(route, 422, 'Vehicle.PartyNotActive');
+    }
+    const { relation, ...rest } = summary;
+    const vehicle = this.vehicleDetails[summary.id] ?? aVehicle(rest);
+    const parsedSpecification = this.parseSpecification(spec, {
+      vehicleType: vehicle.vehicleType,
+      bodyType: vehicle.bodyType,
+    });
+    if ('errorCode' in parsedSpecification) {
+      return problem(route, 400, parsedSpecification.errorCode);
+    }
+    // Vehicle.UpdateSpecification
+    if (vehicle.status === 'DECOMMISSIONED') {
+      return problem(route, 422, 'Vehicle.Decommissioned');
+    }
+
+    const failure = this.vehicleUpdateFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const now = new Date().toISOString();
+    const updated: Vehicle = {
+      ...vehicle,
+      ...parsedSpecification.value,
+      updatedAt: now,
+    };
+    this.vehicleDetails[summary.id] = updated;
+    // Every user's list row of this vehicle.
+    for (const rows of Object.values(this.vehiclesByUser)) {
+      rows.forEach((row, index) => {
+        if (row.id.toLowerCase() === id) {
+          rows[index] = {
+            ...row,
+            vehicleType: updated.vehicleType,
+            bodyType: updated.bodyType,
+            updatedAt: now,
+          };
+        }
+      });
+    }
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({
+      json: { ...updated, relation, permissions: permissionsOf(relation) },
+    });
+  }
+
+  /** Like VehicleCommandsHandler.ChangeStatusAsync (see the class comment). */
+  private changeVehicleStatus(route: Route, vehicleId: string) {
+    const request = route.request();
+    let parsed: unknown;
+    try {
+      parsed = request.postDataJSON();
+    } catch {
+      parsed = undefined;
+    }
+    this.vehicleStatusBodies.push(parsed);
+    // The route's `{vehicleId:guid}` constraint: no match, a bare 404.
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    // [ApiController] model validation: [Required, StringLength(40)] Status.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return modelErrors(route, ['request']);
+    }
+    const raw = (parsed as Record<string, unknown>)['status'];
+    if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+      return modelErrors(route, ['$.status']);
+    }
+    if (typeof raw !== 'string' || !raw.trim() || raw.length > 40) {
+      return modelErrors(route, ['Status']);
+    }
+    // EnumCode.TryParse<VehicleStatus>, before the vehicle is loaded.
+    const target = raw.trim().toUpperCase();
+    if (!['ACTIVE', 'INACTIVE', 'DECOMMISSIONED'].includes(target)) {
+      return problem(route, 400, 'Vehicle.StatusInvalid');
+    }
+    // VehicleLoader.ForManagerChangeAsync with the permission of the target.
+    const id = vehicleId.toLowerCase();
+    const summary = (this.vehiclesByUser[owner] ?? []).find(
+      (v) => v.id.toLowerCase() === id,
+    );
+    if (!summary) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const permissions =
+      this.vehiclePermissions[owner]?.[summary.id] ??
+      (summary.relation === 'MANAGER' ? FAKE_MANAGE_ALL : FAKE_READ_ONLY);
+    const needed =
+      target === 'DECOMMISSIONED'
+        ? 'VEHICLES.OWNERSHIP.MANAGE'
+        : 'VEHICLES.VEHICLE.MANAGE';
+    if (!permissions.includes(needed)) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    if (this.inactiveManagerVehicles.some((v) => v.toLowerCase() === id)) {
+      return problem(route, 422, 'Vehicle.PartyNotActive');
+    }
+    // Vehicle.ChangeStatus
+    const { relation, ...rest } = summary;
+    const vehicle = this.vehicleDetails[summary.id] ?? aVehicle(rest);
+    if (vehicle.status === 'DECOMMISSIONED') {
+      return problem(route, 422, 'Vehicle.Decommissioned');
+    }
+    if (vehicle.status === target) {
+      return problem(route, 422, 'Vehicle.StatusUnchanged');
+    }
+
+    const failure = this.vehicleStatusFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const now = new Date().toISOString();
+    const changed: Vehicle = {
+      ...vehicle,
+      status: target as Vehicle['status'],
+      updatedAt: now,
+    };
+    this.vehicleDetails[summary.id] = changed;
+    for (const rows of Object.values(this.vehiclesByUser)) {
+      rows.forEach((row, index) => {
+        if (row.id.toLowerCase() === id) {
+          rows[index] = { ...row, status: changed.status, updatedAt: now };
+        }
+      });
+    }
+    // Vehicle.Decommission cancels the pending claim.
+    if (target === 'DECOMMISSIONED') {
+      const records = this.ownershipsOf(summary.id);
+      records.forEach((record, index) => {
+        if (record.status === 'PENDING_VERIFICATION') {
+          records[index] = { ...record, status: 'CANCELLED', updatedAt: now };
+        }
+      });
+      if (changed.ownershipStatus === 'PENDING_VERIFICATION') {
+        this.vehicleDetails[summary.id] = {
+          ...changed,
+          ownershipStatus: 'NOT_VERIFIED',
+        };
+      }
+    }
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({
+      json: { ...this.vehicleDetails[summary.id], relation, permissions },
+    });
+  }
+
+  /**
+   * The ownership records of a vehicle (the stored array, so changes stick);
+   * made from its ownership status on first use (see the class comment).
+   */
+  private ownershipsOf(vehicleId: string): VehicleOwnership[] {
+    const key = vehicleId.toLowerCase();
+    const known = this.vehicleOwnerships[key];
+    if (known) {
+      return known;
+    }
+    const manager = Object.entries(this.vehiclesByUser).find(([, rows]) =>
+      rows.some((v) => v.id.toLowerCase() === key && v.relation === 'MANAGER'),
+    )?.[0];
+    const summary = Object.values(this.vehiclesByUser)
+      .flat()
+      .find((v) => v.id.toLowerCase() === key);
+    // The summary's own fields (its relation is the caller's, not the vehicle's).
+    const base: Record<string, unknown> = summary
+      ? { ...summary }
+      : { id: vehicleId };
+    delete base['relation'];
+    const vehicle =
+      this.vehicleDetails[summary?.id ?? vehicleId] ??
+      aVehicle(base as Partial<Vehicle>);
+    const status: VehicleOwnership['status'] =
+      vehicle.ownershipStatus === 'VERIFIED'
+        ? 'VERIFIED'
+        : vehicle.ownershipStatus === 'PENDING_VERIFICATION'
+          ? 'PENDING_VERIFICATION'
+          : 'CANCELLED';
+    const records: VehicleOwnership[] = [
+      {
+        id: `${vehicle.id.slice(0, 24)}${'b'.repeat(4)}${vehicle.id.slice(28)}`,
+        vehicleId: vehicle.id,
+        ownerType: 'USER',
+        ownerUserId: manager ?? null,
+        ownerOrganizationId: null,
+        claimType: 'REGISTRATION',
+        ownershipStartDate: vehicle.createdAt.slice(0, 10),
+        ownershipEndDate: null,
+        status,
+        supportingDocumentId: null,
+        requestedByUserId: manager ?? vehicle.id,
+        verifiedAt: status === 'VERIFIED' ? vehicle.createdAt : null,
+        verifiedByUserId: null,
+        rejectionReason: null,
+        createdAt: vehicle.createdAt,
+        updatedAt: vehicle.updatedAt,
+      },
+    ];
+    this.vehicleOwnerships[key] = records;
+    return records;
+  }
+
+  /** The caller's relation and permissions on a vehicle, as `GET` lists them. */
+  private vehicleAccessOf(owner: string, vehicleId: string) {
+    const id = vehicleId.toLowerCase();
+    const summary = (this.vehiclesByUser[owner] ?? []).find(
+      (v) => v.id.toLowerCase() === id,
+    );
+    if (!summary) {
+      return null;
+    }
+    const unreadable = this.unreadableVehicles[owner]?.some(
+      (v) => v.toLowerCase() === id,
+    );
+    const permissions = unreadable
+      ? []
+      : (this.vehiclePermissions[owner]?.[summary.id] ??
+        (summary.relation === 'MANAGER' ? FAKE_MANAGE_ALL : FAKE_READ_ONLY));
+    return { summary, permissions };
+  }
+
+  /** Like OwnershipHandler.ListHistoryAsync (see the class comment). */
+  private ownershipHistory(route: Route, vehicleId: string) {
+    const request = route.request();
+    const url = new URL(request.url());
+    this.ownershipHistoryQueries.push(url.search);
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const page = boundInt(url.searchParams.get('page'));
+    const pageSize = boundInt(url.searchParams.get('pageSize'));
+    if (page === 'invalid' || pageSize === 'invalid') {
+      return modelInvalid(route);
+    }
+    if (
+      !(page === null || (page >= 1 && page <= 100_000)) ||
+      !(pageSize === null || (pageSize >= 1 && pageSize <= 100))
+    ) {
+      return problem(route, 400, 'Paging.Invalid');
+    }
+    const access = this.vehicleAccessOf(owner, vehicleId);
+    if (!access) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    // RequireManagerRead: the managing party only, with VEHICLE.READ.
+    if (
+      access.summary.relation !== 'MANAGER' ||
+      !access.permissions.includes('VEHICLES.VEHICLE.READ')
+    ) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    const failure = this.ownershipHistoryFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const size = pageSize ?? 20;
+    const number = page ?? 1;
+    const sorted = [...this.ownershipsOf(access.summary.id)].sort(
+      (a, b) =>
+        b.ownershipStartDate.localeCompare(a.ownershipStartDate) ||
+        Date.parse(b.createdAt) - Date.parse(a.createdAt),
+    );
+    return route.fulfill({
+      json: aPage(
+        sorted.slice((number - 1) * size, number * size),
+        number,
+        size,
+        sorted.length,
+      ),
+    });
+  }
+
+  /** Like OwnershipHandler.GetCurrentAsync (see the class comment). */
+  private currentOwnership(route: Route, vehicleId: string) {
+    this.ownershipCurrentRequests.push(vehicleId);
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(route.request().headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const access = this.vehicleAccessOf(owner, vehicleId);
+    if (!access) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    // ForReadAsync: manager or operator, with VEHICLE.READ.
+    if (!access.permissions.includes('VEHICLES.VEHICLE.READ')) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    const failure = this.ownershipCurrentFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const verified = this.ownershipsOf(access.summary.id).find(
+      (o) => o.status === 'VERIFIED',
+    );
+    return verified
+      ? route.fulfill({ json: verified })
+      : problem(route, 404, 'Ownership.NoVerifiedOwner');
+  }
+
+  /** Like RegisterVehicleHandler (see the class comment). */
+  private registerVehicle(route: Route) {
+    const request = route.request();
+    let parsed: unknown;
+    try {
+      parsed = request.postDataJSON();
+    } catch {
+      parsed = undefined;
+    }
+    this.vehicleRegisterBodies.push(parsed);
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const isObject = (v: unknown): v is Record<string, unknown> =>
+      !!v && typeof v === 'object' && !Array.isArray(v);
+    if (!isObject(parsed)) {
+      return modelErrors(route, ['request']);
+    }
+    const body = parsed;
+    const spec = isObject(body['specification']) ? body['specification'] : null;
+
+    // Model binding and validation: every failing property is listed.
+    const invalid: string[] = [];
+    const str = (
+      holder: Record<string, unknown>,
+      key: string,
+      max: number,
+      required: boolean,
+      name: string,
+    ) => {
+      const value = holder[key];
+      if (!bindsToString(value)) {
+        invalid.push(`$.${name}`);
+      } else if (
+        required &&
+        (value === undefined || value === null || value === '')
+      ) {
+        invalid.push(name);
+      } else if (typeof value === 'string' && value.length > max) {
+        invalid.push(name);
+      }
+    };
+    str(body, 'licensePlate', 20, true, 'LicensePlate');
+    str(body, 'ownerType', 40, true, 'OwnerType');
+    const organizationId = body['ownerOrganizationId'];
+    if (
+      !(organizationId === undefined || organizationId === null) &&
+      !(typeof organizationId === 'string' && GUID.test(organizationId))
+    ) {
+      invalid.push('$.ownerOrganizationId');
+    }
+    const date = body['ownershipStartDate'];
+    if (date === undefined || date === null) {
+      invalid.push('OwnershipStartDate');
+    } else if (typeof date !== 'string' || !isIsoDate(date)) {
+      invalid.push('$.ownershipStartDate');
+    }
+    bindSpecification(spec, invalid);
+    if (invalid.length || !spec) {
+      return modelErrors(route, invalid);
+    }
+
+    const text = (v: unknown) => (typeof v === 'string' ? v : null);
+    // LicensePlateFormat.Normalize
+    const plate = (text(body['licensePlate']) ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[ ._-]/g, '');
+    if (
+      !/^[A-Z0-9]{4,12}$/.test(plate) ||
+      !/[A-Z]/.test(plate) ||
+      !/[0-9]/.test(plate)
+    ) {
+      return problem(route, 400, 'Vehicle.LicensePlateInvalid');
+    }
+    // EnumCode.TryParse<PartyType>, then exactly the matching id.
+    const ownerType = (text(body['ownerType']) ?? '').trim().toUpperCase();
+    const hasOrganization = typeof organizationId === 'string';
+    if (
+      !(ownerType === 'USER' || ownerType === 'ORGANIZATION') ||
+      (ownerType === 'USER') === hasOrganization
+    ) {
+      return problem(route, 400, 'Party.TypeInvalid');
+    }
+    if (ownerType === 'ORGANIZATION') {
+      const organization = this.organizationsOf(owner).find(
+        (o) => o.id.toLowerCase() === String(organizationId).toLowerCase(),
+      );
+      const canClaim =
+        organization?.status === 'ACTIVE' &&
+        organization.membership.roles.some(
+          (r) => r === 'OWNER' || r === 'ADMIN',
+        );
+      if (!canClaim) {
+        return problem(route, 403, 'Vehicle.OwnerOrganizationNotAllowed');
+      }
+    }
+    const parsedSpecification = this.parseSpecification(spec, null);
+    if ('errorCode' in parsedSpecification) {
+      return problem(route, 400, parsedSpecification.errorCode);
+    }
+    const known = [
+      ...Object.values(this.vehiclesByUser)
+        .flat()
+        .map((v) => v.licensePlate),
+      ...this.takenPlates,
+    ];
+    if (known.includes(plate)) {
+      return problem(route, 409, 'Vehicle.LicensePlateInUse');
+    }
+    // Vehicle.EnsureNotInFuture, against today in UTC.
+    if ((date as string) > new Date().toISOString().slice(0, 10)) {
+      return problem(route, 422, 'Ownership.StartInFuture');
+    }
+
+    const failure = this.vehicleRegisterFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const count = Object.values(this.vehiclesByUser).flat().length + 1;
+    const now = new Date().toISOString();
+    const vehicle: Vehicle = {
+      id: `0193a8c0-0000-7000-8000-${String(count).padStart(12, 'd')}`,
+      vehicleCode: `VH-${String(count).padStart(12, '0')}`,
+      licensePlate: plate,
+      ...parsedSpecification.value,
+      status: 'ACTIVE',
+      ownershipStatus: 'PENDING_VERIFICATION',
+      relation: 'MANAGER',
+      // The claimant is the caller or an active organization where they are
+      // OWNER or ADMIN (checked above): every code.
+      permissions: FAKE_MANAGE_ALL,
+      createdAt: now,
+      updatedAt: now,
+    };
+    (this.vehiclesByUser[owner] ??= []).push({
+      id: vehicle.id,
+      vehicleCode: vehicle.vehicleCode,
+      licensePlate: vehicle.licensePlate,
+      vehicleType: vehicle.vehicleType,
+      bodyType: vehicle.bodyType,
+      status: vehicle.status,
+      relation: 'MANAGER',
+      updatedAt: now,
+    });
+    this.vehicleDetails[vehicle.id] = vehicle;
+    this.vehicleOwnerships[vehicle.id.toLowerCase()] = [
+      {
+        id: `0193a8c0-0000-7000-8000-${String(count).padStart(12, 'b')}`,
+        vehicleId: vehicle.id,
+        ownerType: ownerType as VehicleOwnership['ownerType'],
+        ownerUserId: ownerType === 'USER' ? owner : null,
+        ownerOrganizationId:
+          ownerType === 'ORGANIZATION' ? String(organizationId) : null,
+        claimType: 'REGISTRATION',
+        ownershipStartDate: date as string,
+        ownershipEndDate: null,
+        status: 'PENDING_VERIFICATION',
+        supportingDocumentId: null,
+        requestedByUserId: owner,
+        verifiedAt: null,
+        verifiedByUserId: null,
+        rejectionReason: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ status: 201, json: vehicle });
+  }
+
+  /**
+   * `VehicleInput.ParseAsync` (codes, master data, `VehicleClassification`,
+   * `VehicleSpecification.Validate`) for a bound specification: the first
+   * `errorCode`, or the values as stored. `current` is the vehicle being
+   * updated: its own inactive type or body is accepted.
+   */
+  private parseSpecification(
+    spec: Record<string, unknown>,
+    current: { vehicleType: string; bodyType: string | null } | null,
+  ): { errorCode: string } | { value: Omit<Vehicle, NonSpecificationKey> } {
+    const text = (v: unknown) => (typeof v === 'string' ? v : null);
+    // VehicleInput.TryParseOptional for the three enum codes.
+    const optionalCode = (key: string, codes: readonly string[]) => {
+      const value = text(spec[key])?.trim().toUpperCase() ?? '';
+      return !value ? null : codes.includes(value) ? value : undefined;
+    };
+    const trailerType = optionalCode('trailerType', [
+      'SEMI_TRAILER',
+      'FULL_TRAILER',
+      'OTHER',
+    ]);
+    const transmission = optionalCode('transmissionType', [
+      'MANUAL',
+      'AUTOMATIC',
+      'AUTOMATED_MANUAL',
+    ]);
+    const special = optionalCode('specialVehicleType', [
+      'OVERSIZE_OVERWEIGHT',
+      'HAZARDOUS_GOODS',
+      'VEHICLE_CARRIER',
+      'LIVESTOCK',
+      'OTHER',
+    ]);
+    if (
+      trailerType === undefined ||
+      transmission === undefined ||
+      special === undefined
+    ) {
+      return { errorCode: 'Vehicle.CodeInvalid' };
+    }
+    const typeCode = fakeMasterCode(text(spec['vehicleType']) ?? '');
+    const type = this.vehicleMasterData.vehicleTypes.find(
+      (t) => t.code === typeCode,
+    );
+    if (!type) {
+      return { errorCode: 'Vehicle.VehicleTypeUnknown' };
+    }
+    const bodyText = text(spec['bodyType']);
+    let bodyType = null as
+      (typeof this.vehicleMasterData.bodyTypes)[number] | null;
+    if (bodyText?.trim()) {
+      const bodyCode = fakeMasterCode(bodyText);
+      bodyType =
+        this.vehicleMasterData.bodyTypes.find((b) => b.code === bodyCode) ??
+        null;
+      if (!bodyType) {
+        return { errorCode: 'Vehicle.BodyTypeUnknown' };
+      }
+    }
+    const hasTrailer = spec['hasTrailer'] === true;
+    // VehicleClassification.TryCreate
+    const classification =
+      !type.isActive && type.code !== current?.vehicleType
+        ? 'Vehicle.VehicleTypeInactive'
+        : !bodyType
+          ? type.requiresBodyType
+            ? 'Vehicle.BodyTypeRequired'
+            : null
+          : type.compatibleBodyTypes.length === 0
+            ? 'Vehicle.BodyTypeNotAllowed'
+            : !type.compatibleBodyTypes.includes(bodyType.code)
+              ? 'Vehicle.BodyTypeIncompatible'
+              : !bodyType.isActive && bodyType.code !== current?.bodyType
+                ? 'Vehicle.BodyTypeInactive'
+                : null;
+    if (classification) {
+      return { errorCode: classification };
+    }
+    if (hasTrailer && !type.supportsTrailer) {
+      return { errorCode: 'Vehicle.TrailerNotSupported' };
+    }
+    // VehicleSpecification.Validate, in its order.
+    const n = (key: string) =>
+      typeof spec[key] === 'number' ? (spec[key] as number) : null;
+    const twoDecimals = (v: number) =>
+      Math.abs(v * 100 - Math.round(v * 100)) < 1e-9;
+    const within = (v: number | null, max: number) =>
+      v !== null && v > 0 && v <= max && twoDecimals(v);
+    const collapsed = (key: string) =>
+      (text(spec[key]) ?? '').trim().split(/\s+/).filter(Boolean).join(' ');
+    // eslint-disable-next-line no-control-regex
+    const control = /[\u0000-\u001f\u007f-\u009f]/;
+    const year = n('manufactureYear');
+    const currentYear = new Date().getUTCFullYear();
+    const gross = n('designGrossWeight');
+    const payload = n('payloadCapacity') ?? -1;
+    const [length, width, height] = [n('length'), n('width'), n('height')];
+    const volume = n('volume');
+    const trailerWeight = n('trailerGrossWeight');
+    const specificationError =
+      collapsed('manufacturer').length > 100 ||
+      collapsed('model').length > 100 ||
+      collapsed('color').length > 50 ||
+      ['manufacturer', 'model', 'color'].some((k) => control.test(collapsed(k)))
+        ? 'Vehicle.DescriptionInvalid'
+        : year !== null && (year < 1950 || year > currentYear + 1)
+          ? 'Vehicle.ManufactureYearInvalid'
+          : !within(gross, 500_000)
+            ? 'Vehicle.DesignGrossWeightInvalid'
+            : payload < 0 || payload > (gross ?? 0) || !twoDecimals(payload)
+              ? 'Vehicle.PayloadCapacityInvalid'
+              : !within(length, 50) || !within(width, 10) || !within(height, 10)
+                ? 'Vehicle.DimensionsInvalid'
+                : volume !== null &&
+                    (volume <= 0 ||
+                      Math.round(volume * 100) * 10_000 >
+                        Math.round((length ?? 0) * 100) *
+                          Math.round((width ?? 0) * 100) *
+                          Math.round((height ?? 0) * 100) ||
+                      !twoDecimals(volume))
+                  ? 'Vehicle.VolumeInvalid'
+                  : hasTrailer
+                    ? !trailerType || !within(trailerWeight, 500_000)
+                      ? 'Vehicle.TrailerInvalid'
+                      : null
+                    : trailerType !== null || trailerWeight !== null
+                      ? 'Vehicle.TrailerInvalid'
+                      : null;
+    if (specificationError) {
+      return { errorCode: specificationError };
+    }
+    return {
+      value: {
+        vehicleType: type.code,
+        bodyType: bodyType?.code ?? null,
+        manufacturer: collapsed('manufacturer') || null,
+        model: collapsed('model') || null,
+        manufactureYear: year,
+        color: collapsed('color') || null,
+        designGrossWeight: gross ?? 0,
+        payloadCapacity: payload,
+        length: length ?? 0,
+        width: width ?? 0,
+        height: height ?? 0,
+        volume,
+        hasTrailer,
+        trailerType: (trailerType ?? null) as Vehicle['trailerType'],
+        trailerGrossWeight: hasTrailer ? trailerWeight : null,
+        transmissionType: (transmission ?? null) as Vehicle['transmissionType'],
+        specialVehicleType: (special ?? null) as Vehicle['specialVehicleType'],
+      },
+    };
+  }
+
+  /** Like VehicleQueriesHandler.ListAsync (see the class comment). */
+  private listVehicles(route: Route) {
+    const request = route.request();
+    const url = new URL(request.url());
+    this.vehicleListQueries.push(url.search);
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const params = url.searchParams;
+    const page = boundInt(params.get('page'));
+    const pageSize = boundInt(params.get('pageSize'));
+    if (page === 'invalid' || pageSize === 'invalid') {
+      return modelInvalid(route);
+    }
+    if (
+      !(page === null || (page >= 1 && page <= 100_000)) ||
+      !(pageSize === null || (pageSize >= 1 && pageSize <= 100))
+    ) {
+      return problem(route, 400, 'Paging.Invalid');
+    }
+    const status = params.get('status')?.trim().toUpperCase() || null;
+    if (status && !VEHICLE_STATUS_CODES.includes(status)) {
+      return problem(route, 400, 'Vehicle.StatusInvalid');
+    }
+    const typeParam = params.get('vehicleType');
+    const type = typeParam?.trim() ? fakeMasterCode(typeParam) : null;
+    if (
+      typeParam?.trim() &&
+      !this.vehicleMasterData.vehicleTypes.some((t) => t.code === type)
+    ) {
+      return problem(route, 400, 'Vehicle.VehicleTypeUnknown');
+    }
+    const bodyParam = params.get('bodyType');
+    const body = bodyParam?.trim() ? fakeMasterCode(bodyParam) : null;
+    if (
+      bodyParam?.trim() &&
+      !this.vehicleMasterData.bodyTypes.some((b) => b.code === body)
+    ) {
+      return problem(route, 400, 'Vehicle.BodyTypeUnknown');
+    }
+    const plateParam = params.get('licensePlate');
+    const plate = plateParam === null ? null : fakePlateSearch(plateParam);
+    if (plateParam !== null && plate === null) {
+      return problem(route, 400, 'Vehicle.LicensePlateInvalid');
+    }
+    const failure = this.vehicleListFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const size = pageSize ?? 20;
+    const number = page ?? 1;
+    const matching = (this.vehiclesByUser[owner] ?? [])
+      .filter((v) => !status || v.status === status)
+      .filter((v) => !plate || v.licensePlate.startsWith(plate))
+      .filter((v) => !type || v.vehicleType === type)
+      .filter((v) => !body || v.bodyType === body)
+      // Ordinal, like SQL Server on the plate column, then the id.
+      .sort((a, b) =>
+        a.licensePlate < b.licensePlate
+          ? -1
+          : a.licensePlate > b.licensePlate
+            ? 1
+            : a.id < b.id
+              ? -1
+              : a.id > b.id
+                ? 1
+                : 0,
+      );
+    return route.fulfill({
+      json: aPage(
+        matching.slice((number - 1) * size, number * size),
+        number,
+        size,
+        matching.length,
+      ),
+    });
   }
 
   /** Like ListMembersHandler (see the class comment). */

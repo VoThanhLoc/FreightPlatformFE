@@ -1,0 +1,247 @@
+<fp-ui-page-container
+  heading="Phương tiện"
+  description="Các xe bạn hoặc tổ chức của bạn đang quản lý hoặc vận hành."
+>
+  <a pButton pageActions routerLink="new" class="register">
+    <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>Đăng ký phương tiện</span>
+  </a>
+
+  @if (showFilters()) {
+  <div class="filters">
+    <label class="filter" for="fpp-vehicle-status">
+      <span>Trạng thái</span>
+      <select
+        id="fpp-vehicle-status"
+        class="p-inputtext"
+        (change)="changeFilter('status', $event)"
+      >
+        <option value="" [selected]="!query().status">Tất cả</option>
+        @for (option of statusOptions; track option.value) {
+        <option
+          [value]="option.value"
+          [selected]="option.value === query().status"
+        >
+          {{ option.label }}
+        </option>
+        }
+      </select>
+    </label>
+    <label class="filter" for="fpp-vehicle-type">
+      <span>Loại xe</span>
+      <select
+        id="fpp-vehicle-type"
+        class="p-inputtext"
+        [disabled]="masterData().kind !== 'loaded'"
+        (change)="changeFilter('vehicleType', $event)"
+      >
+        <option value="" [selected]="!query().vehicleType">Tất cả</option>
+        @for (option of typeOptions(); track option.value) {
+        <option
+          [value]="option.value"
+          [selected]="option.value === query().vehicleType"
+        >
+          {{ option.label }}
+        </option>
+        }
+      </select>
+    </label>
+    <label class="filter" for="fpp-vehicle-body">
+      <span>Loại thùng</span>
+      <select
+        id="fpp-vehicle-body"
+        class="p-inputtext"
+        [disabled]="masterData().kind !== 'loaded'"
+        (change)="changeFilter('bodyType', $event)"
+      >
+        <option value="" [selected]="!query().bodyType">Tất cả</option>
+        @for (option of bodyOptions(); track option.value) {
+        <option
+          [value]="option.value"
+          [selected]="option.value === query().bodyType"
+        >
+          {{ option.label }}
+        </option>
+        }
+      </select>
+    </label>
+    <form class="filter plate" role="search" (submit)="searchPlate($event)">
+      <label for="fpp-vehicle-plate">Biển số</label>
+      <div class="plate-row">
+        <input
+          id="fpp-vehicle-plate"
+          class="p-inputtext"
+          type="search"
+          autocomplete="off"
+          maxlength="40"
+          placeholder="Đầu biển số, vd. 51C"
+          [value]="plateDraft()"
+          [attr.aria-invalid]="plateError() ? 'true' : null"
+          [attr.aria-describedby]="
+            plateError() ? fieldErrorId('fpp-vehicle-plate') : null
+          "
+          (input)="editPlate($event)"
+        />
+        <button pButton type="submit" [outlined]="true">
+          <span pButtonLabel>Tìm</span>
+        </button>
+      </div>
+      <fp-ui-field-error fieldId="fpp-vehicle-plate" [message]="plateError()" />
+    </form>
+  </div>
+  <div class="toolbar">
+    @if (masterDataFailure(); as failure) {
+    <p class="notice" role="alert">
+      <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+      Không tải được danh mục loại xe. {{ failure.message }}
+      <button
+        pButton
+        type="button"
+        [text]="true"
+        size="small"
+        (click)="retryMasterData()"
+      >
+        <span pButtonLabel>Tải lại danh mục</span>
+      </button>
+    </p>
+    } @else if (masterData().kind === 'loading') {
+    <p class="notice">Đang tải danh mục loại xe…</p>
+    } @if (result(); as result) { @if (result.totalCount > 0) {
+    <p class="summary" aria-live="polite">{{ result.totalCount }} xe</p>
+    } } @if (filtered()) {
+    <button pButton type="button" [text]="true" (click)="clearFilters()">
+      <i class="pi pi-filter-slash" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Xóa bộ lọc</span>
+    </button>
+    }
+  </div>
+  } @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được danh sách phương tiện"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    } @if (failure.kind === 'validation' && filtered()) {
+    <button pButton type="button" [outlined]="true" (click)="clearFilters()">
+      <span pButtonLabel>Xóa bộ lọc</span>
+    </button>
+    }
+  </fp-ui-error-state>
+  } @else if (result(); as result) {
+  <div class="results" [attr.aria-busy]="busy() ? 'true' : null">
+    @if (pastLastPage()) {
+    <fp-ui-empty-state
+      icon="pi pi-search"
+      heading="Trang này không có xe nào"
+      message="Danh sách có thể đã thay đổi."
+    >
+      <button pButton type="button" [outlined]="true" (click)="goToPage(1)">
+        <span pButtonLabel>Về trang đầu</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else if (rows().length === 0) { @if (filtered()) {
+    <fp-ui-empty-state
+      icon="pi pi-filter-slash"
+      heading="Không có xe phù hợp"
+      message="Không có xe nào khớp với bộ lọc đã chọn."
+    >
+      <button pButton type="button" [outlined]="true" (click)="clearFilters()">
+        <span pButtonLabel>Xóa bộ lọc</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else {
+    <fp-ui-empty-state
+      icon="pi pi-truck"
+      heading="Chưa có phương tiện nào"
+      message="Bạn và các tổ chức của bạn chưa quản lý hoặc vận hành xe nào."
+    />
+    } } @else {
+    <table class="vehicles">
+      <caption class="visually-hidden">
+        Danh sách phương tiện
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col">Mã xe</th>
+          <th scope="col">Biển số</th>
+          <th scope="col">Loại xe</th>
+          <th scope="col">Loại thùng</th>
+          <th scope="col">Trạng thái</th>
+          <th scope="col">Quan hệ</th>
+          <th scope="col">Cập nhật</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (row of rows(); track row.vehicle.id) {
+        <tr
+          [attr.data-vehicle-id]="row.vehicle.id"
+          (click)="openRow(row, $event)"
+        >
+          <td class="code" data-label="Mã xe">
+            <code>{{ row.vehicle.vehicleCode }}</code>
+          </td>
+          <td class="license-plate" data-label="Biển số">
+            <a
+              [routerLink]="row.link"
+              [state]="detailState()"
+              [attr.aria-label]="'Xem xe ' + row.vehicle.licensePlate"
+              >{{ row.vehicle.licensePlate }}</a
+            >
+          </td>
+          <td data-label="Loại xe">{{ row.typeLabel }}</td>
+          <td data-label="Loại thùng">{{ row.bodyLabel }}</td>
+          <td class="nowrap" data-label="Trạng thái">
+            <fp-ui-status-tag
+              [status]="row.vehicle.status"
+              [label]="row.statusLabel"
+              [severity]="row.statusSeverity"
+            />
+          </td>
+          <td data-label="Quan hệ">{{ row.relationLabel }}</td>
+          <td class="nowrap" data-label="Cập nhật">
+            <time [attr.datetime]="row.vehicle.updatedAt"
+              >{{ row.updated }}</time
+            >
+          </td>
+        </tr>
+        }
+      </tbody>
+    </table>
+
+    @if (result.totalPages > 1) {
+    <nav class="pager" aria-label="Phân trang">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="busy() || result.page <= 1 ? 'true' : null"
+        (click)="result.page > 1 && goToPage(result.page - 1)"
+      >
+        <i class="pi pi-angle-left" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Trang trước</span>
+      </button>
+      <span class="page-info">
+        Trang {{ result.page }} / {{ result.totalPages }}
+      </span>
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="
+          busy() || result.page >= result.totalPages ? 'true' : null
+        "
+        (click)="result.page < result.totalPages && goToPage(result.page + 1)"
+      >
+        <span pButtonLabel>Trang sau</span>
+        <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+      </button>
+    </nav>
+    } }
+  </div>
+  } @else if (state().kind === 'loading') {
+  <fp-ui-loading-state message="Đang tải danh sách phương tiện…" />
+  }
+</fp-ui-page-container>

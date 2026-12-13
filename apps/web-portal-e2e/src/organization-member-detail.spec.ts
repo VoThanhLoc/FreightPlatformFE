@@ -56,6 +56,9 @@ const colleagueInGlobex = aMember({
 const heading = (page: Page) => page.getByRole('heading', { level: 1 });
 const field = (page: Page, name: string) =>
   page.locator('.field', { has: page.locator('dt', { hasText: name }) });
+/** The member status actions (Step 5.3), apart from role management. */
+const actions = (page: Page) =>
+  page.getByRole('group', { name: 'Thao tác với thành viên' });
 const crumbs = (page: Page) =>
   page.getByRole('navigation', { name: 'Breadcrumb' });
 
@@ -111,9 +114,10 @@ test.describe('organization member detail', () => {
     ]);
     // An OWNER on a suspended DRIVER: the status changes of Step 5.3
     // (organization-member-actions.spec.ts).
-    await expect(
-      page.locator('fp-organization-member-detail-page').getByRole('button'),
-    ).toHaveText(['Kích hoạt lại', 'Xóa khỏi tổ chức']);
+    await expect(actions(page).getByRole('button')).toHaveText([
+      'Kích hoạt lại',
+      'Xóa khỏi tổ chức',
+    ]);
 
     await page.goBack();
     await expect(page).toHaveURL(
