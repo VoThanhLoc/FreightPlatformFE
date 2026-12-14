@@ -78,6 +78,7 @@ import {
 } from './vehicle-ownership-claim';
 import { VehicleOwnershipPanel } from './vehicle-ownership-panel';
 import { vehicleOwnershipWithdrawAllowed } from './vehicle-ownership-withdrawal';
+import { vehicleOwnershipTransferAllowed } from './vehicle-ownership-transfer';
 import { VehicleSavedNotice } from './vehicle-saved-notice';
 import {
   VEHICLE_STATUS_ERROR_MESSAGES,
@@ -294,6 +295,18 @@ export class VehicleDetailPage {
       this.statusMutation().kind === 'idle' &&
       this.statusNotice()?.kind !== 'unknown' &&
       vehicleOwnershipWithdrawAllowed(this.vehicle()),
+  );
+  /**
+   * The vehicle answer allows requesting an ownership transfer (permissions,
+   * status, a verified owner), and no status change is under way or of
+   * unknown outcome; the panel adds what its reads show (the owner, no
+   * pending record).
+   */
+  protected readonly canTransferOwnership = computed(
+    () =>
+      this.statusMutation().kind === 'idle' &&
+      this.statusNotice()?.kind !== 'unknown' &&
+      vehicleOwnershipTransferAllowed(this.vehicle()),
   );
   /** The dialog's action, while one is being confirmed or sent. */
   protected readonly statusDialog = computed(() => {
@@ -527,9 +540,10 @@ export class VehicleDetailPage {
   }
 
   /**
-   * An ownership claim or withdrawal was answered (or may have been): read the vehicle
-   * again (its ownership status and permissions are the API's), which reads
-   * the current ownership and the history again too. Never resends it.
+   * An ownership claim, withdrawal or transfer was answered (or may have
+   * been): read the vehicle again (its ownership status and permissions are
+   * the API's), which reads the current ownership and the history again too.
+   * Never resends it.
    */
   protected ownershipClaimSettled(outcome: VehicleOwnershipClaimOutcome): void {
     const loaded = this.state().kind === 'loaded';

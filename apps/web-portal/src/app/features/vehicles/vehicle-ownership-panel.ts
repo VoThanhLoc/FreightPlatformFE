@@ -24,8 +24,10 @@ import {
 import { AuthSession } from '@freight-platform/auth';
 import {
   PagedResult,
+  TransferVehicleOwnershipRequest,
   VehicleOwnership,
   VehicleOwnershipErrorCodes,
+  VehiclePartyType,
 } from '@freight-platform/models';
 import {
   ConfirmDialog,
@@ -44,6 +46,7 @@ import {
   combineLatest,
   distinctUntilChanged,
   EMPTY,
+  filter,
   map,
   Observable,
   of,
@@ -75,6 +78,22 @@ import {
   ownershipWithdrawSummary,
   VEHICLE_OWNERSHIP_WITHDRAW_ERROR_MESSAGES,
 } from './vehicle-ownership-withdrawal';
+import {
+  OWNERSHIP_TRANSFER_ERROR_FIELDS,
+  ownershipTransferOutcomeUnknown,
+  toTransferOwnershipRequest,
+  transferDateRange,
+  validateOwnershipTransferDate,
+  validateOwnershipTransferOwner,
+  VEHICLE_OWNERSHIP_TRANSFER_ERROR_MESSAGES,
+} from './vehicle-ownership-transfer';
+import {
+  OWNERSHIP_HISTORY_SCAN_MAX_PAGES,
+  OWNERSHIP_HISTORY_SCAN_PAGE_SIZE,
+  ownershipHistoryPageConclusion,
+  OwnershipHistoryScanResult,
+  scanOwnershipHistory,
+} from './vehicle-ownership-history-scan';
 import { utcToday } from './vehicle-specification';
 
 /** Messages of the codes these reads can answer (others: the built-in ones). */
@@ -101,9 +120,23 @@ type HistoryState =
       readonly kind: 'loading';
       readonly previous: PagedResult<VehicleOwnership> | null;
     }
-  | { readonly kind: 'loaded'; readonly result: PagedResult<VehicleOwnership> }
+  /** `key`: whose history it is (`user|vehicle`). */
+  | {
+      readonly kind: 'loaded';
+      readonly key: string;
+      readonly result: PagedResult<VehicleOwnership>;
+    }
   /** 403: only the managing party reads the history; an expected restriction. */
   | { readonly kind: 'hidden' }
+  | { readonly kind: 'failed'; readonly failure: ApiErrorDescription };
+
+/**
+ * Whether the whole history holds a pending record, for one `key`
+ * (`user|vehicle|attempt`): being read, its answer, or a failed read.
+ */
+type HistoryScanState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'done'; readonly result: OwnershipHistoryScanResult }
   | { readonly kind: 'failed'; readonly failure: ApiErrorDescription };
 
 /** The claim form: closed, being filled in, or being sent (once). */
@@ -132,6 +165,35 @@ type WithdrawState =
       readonly failure: ApiErrorDescription | null;
     }
   | { readonly kind: 'sending'; readonly ownership: VehicleOwnership };
+
+/**
+ * The transfer request: being filled in, confirmed, or sent (once).
+ */
+type TransferState =
+  | { readonly kind: 'closed' }
+  /**
+   * `failure`: refused before anything was created (400 without a field, 429,
+   * a session that could not be renewed before sending); may be sent again.
+   */
+  | {
+      readonly kind: 'editing';
+      readonly failure: ApiErrorDescription | null;
+    }
+  | {
+      readonly kind: 'confirming';
+      readonly request: TransferVehicleOwnershipRequest;
+    }
+  | {
+      readonly kind: 'sending';
+      readonly request: TransferVehicleOwnershipRequest;
+    };
+
+/** Ids of the transfer form's inputs. */
+export const OWNERSHIP_TRANSFER_IDS = {
+  type: 'fp-vehicle-ownership-transfer-type',
+  owner: 'fp-vehicle-ownership-transfer-owner',
+  date: 'fp-vehicle-ownership-transfer-date',
+} as const;
 
 /** Id of the claim form's date input. */
 export const OWNERSHIP_CLAIM_DATE_ID = 'fp-vehicle-ownership-claim-date';
@@ -175,7 +237,16 @@ const SEVERITY_OF: Readonly<Record<string, StatusSeverity>> =
  * confirmation, once. Its outcome goes the same way as a claim's: to the page
  * (`claimSettled`), which reads the vehicle again; an unknown outcome is never
  * resent and blocks every ownership change until reconciled. `claimBusy`
- * covers both: one ownership change at a time, and no status change alongside.
+ * covers every change: one ownership change at a time, and no status change
+ * alongside.
+ *
+ * A transfer (`POST …/ownerships/transfers`) is offered when the vehicle
+ * answer allows it (`transferAllowed`, see `vehicleOwnershipTransferAllowed`),
+ * a verified owner was read and the whole history was read without a pending
+ * record (a pending transfer leaves the vehicle VERIFIED, so only the history
+ * tells). The new owner is given by type and id (the API offers no lookup);
+ * the date is checked against the current ownership and today in UTC. It is
+ * confirmed, then sent once; its outcome goes the same way as a claim's.
  */
 @Component({
   selector: 'fp-vehicle-ownership-panel',
@@ -209,6 +280,13 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
    * (`vehicleOwnershipWithdrawAllowed`).
    */
   readonly withdrawAllowed = input(false);
+  /**
+   * The vehicle answer allows requesting a transfer
+   * (`vehicleOwnershipTransferAllowed`).
+   */
+  readonly transferAllowed = input(false);
+  /** The vehicle's licence plate, named in the transfer's confirmation. */
+  readonly vehicleLabel = input<string | null>(null);
   /**
    * A claim or a withdrawal was answered (or may have been): the detail page
    * reloads.
@@ -264,6 +342,38 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   protected readonly withdrawal = signal<WithdrawState>({ kind: 'closed' });
   private withdrawRequest: Subscription | null = null;
 
+  protected readonly transfer = signal<TransferState>({ kind: 'closed' });
+  protected readonly transferForm = new FormGroup({
+    ownerType: new FormControl<VehiclePartyType>('USER', { nonNullable: true }),
+    ownerId: new FormControl('', { nonNullable: true }),
+    transferDate: new FormControl('', { nonNullable: true }),
+  });
+  private readonly transferOwnerType = toSignal(
+    this.transferForm.controls.ownerType.valueChanges,
+    { initialValue: 'USER' as VehiclePartyType },
+  );
+  private readonly transferOwnerId = toSignal(
+    this.transferForm.controls.ownerId.valueChanges,
+    { initialValue: '' },
+  );
+  private readonly transferDate = toSignal(
+    this.transferForm.controls.transferDate.valueChanges,
+    { initialValue: '' },
+  );
+  /** Sending was tried: the local checks are shown from then on. */
+  private readonly transferSubmitted = signal(false);
+  /** The API's errors on a field: cleared as soon as the field changes. */
+  private readonly transferOwnerServerError = signal<string | null>(null);
+  private readonly transferDateServerError = signal<string | null>(null);
+  private transferRequest: Subscription | null = null;
+  protected readonly transferIds = OWNERSHIP_TRANSFER_IDS;
+  protected readonly transferOwnerErrorId = fieldErrorId(
+    OWNERSHIP_TRANSFER_IDS.owner,
+  );
+  protected readonly transferDateErrorId = fieldErrorId(
+    OWNERSHIP_TRANSFER_IDS.date,
+  );
+
   protected readonly current = signal<CurrentState>({ kind: 'loading' });
   protected readonly history = signal<HistoryState>({
     kind: 'loading',
@@ -273,6 +383,110 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   private readonly historyRetries = new Subject<void>();
   /** Whose history is on screen: another page of it may stay while loading. */
   private historyKey = '';
+  /** The signed-in user's id (null: signed out). */
+  private readonly userId = signal<string | null>(null);
+  /** Raised by "Kiểm tra lại": the whole history is read again. */
+  private readonly historyScanAttempt = signal(0);
+  /** Whether the whole history holds a pending record (see `canTransfer`). */
+  private readonly historyScan = signal<{
+    readonly key: string;
+    readonly state: HistoryScanState;
+  } | null>(null);
+  /** The history shown, when it is this user's and this vehicle's. */
+  private readonly historyHere = computed(() => {
+    const state = this.history();
+    return state.kind === 'loaded' &&
+      state.key === `${this.userId()}|${this.vehicleId()}`
+      ? state.result
+      : null;
+  });
+  /** What is needed to tell whether the whole history holds a pending record. */
+  private readonly historyScanTarget = computed(() => {
+    const userId = this.userId();
+    if (!this.transferAllowed() || !userId) {
+      return null;
+    }
+    const vehicleId = this.vehicleId();
+    return {
+      key: `${userId}|${vehicleId}|${this.historyScanAttempt()}`,
+      vehicleId,
+      // Null while the page shown is loading, failed or another vehicle's.
+      result: this.historyHere(),
+    };
+  });
+  /** The whole history's answer for this user, vehicle and attempt, if any. */
+  private readonly historyScanHere = computed(() => {
+    const scan = this.historyScan();
+    const target = this.historyScanTarget();
+    return scan && target && scan.key === target.key ? scan.state : null;
+  });
+  /**
+   * The pending record of the whole history, if one is known: on the page
+   * shown, or read with the other pages.
+   */
+  private readonly pendingOwnership = computed(() => {
+    const shown = this.historyHere()?.items.find(
+      (o) => o.status === 'PENDING_VERIFICATION',
+    );
+    if (shown) {
+      return shown;
+    }
+    const scan = this.historyScanHere();
+    return scan?.kind === 'done' && scan.result.kind === 'pending'
+      ? scan.result.ownership
+      : null;
+  });
+  /**
+   * A pending transfer, while the owner read is verified: the owner stays
+   * until the platform verifies it, so it is told next to the owner.
+   */
+  protected readonly pendingTransfer = computed(() => {
+    const pending = this.pendingOwnership();
+    if (
+      !pending ||
+      pending.claimType !== 'TRANSFER' ||
+      this.current().kind !== 'loaded'
+    ) {
+      return null;
+    }
+    return {
+      ownerType: vehicleLabelOf(VEHICLE_PARTY_TYPE_LABELS, pending.ownerType),
+      ownerId: pending.ownerUserId ?? pending.ownerOrganizationId,
+      date: formatVehicleDate(pending.ownershipStartDate),
+    };
+  });
+  /**
+   * Why a transfer cannot be offered yet although everything else allows it:
+   * the whole history is being read, could not be read, changed while read,
+   * or is too long to read. Null otherwise.
+   */
+  protected readonly historyScanNotice = computed(() => {
+    if (
+      !this.transferAllowed() ||
+      this.current().kind !== 'loaded' ||
+      !this.historyHere() ||
+      this.pendingOwnership()
+    ) {
+      return null;
+    }
+    const scan = this.historyScanHere();
+    if (!scan) {
+      return null;
+    }
+    switch (scan.kind) {
+      case 'loading':
+        return { kind: 'loading' as const };
+      case 'failed':
+        return { kind: 'failed' as const, failure: scan.failure };
+      case 'done':
+        return scan.result.kind === 'inconsistent' ||
+          scan.result.kind === 'too-long'
+          ? { kind: scan.result.kind }
+          : null;
+    }
+  });
+  protected readonly historyScanMaxRecords =
+    OWNERSHIP_HISTORY_SCAN_PAGE_SIZE * OWNERSHIP_HISTORY_SCAN_MAX_PAGES;
 
   protected readonly currentFailure = computed(() => {
     const state = this.current();
@@ -309,6 +523,7 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
       this.withdrawAllowed() &&
       this.claimNotice()?.kind !== 'unknown' &&
       this.claim().kind === 'closed' &&
+      this.transfer().kind === 'closed' &&
       this.history().kind === 'loaded',
   );
   protected readonly historyRecords = computed(() =>
@@ -329,6 +544,7 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
         ownership.status,
       ),
       severity: SEVERITY_OF[ownership.status] ?? 'secondary',
+      claimTypeCode: ownership.claimType,
       claimType: vehicleLabelOf(
         VEHICLE_OWNERSHIP_CLAIM_TYPE_LABELS,
         ownership.claimType,
@@ -350,6 +566,7 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
       this.claimNotice()?.kind !== 'unknown' &&
       // One ownership change at a time.
       this.withdrawal().kind === 'closed' &&
+      this.transfer().kind === 'closed' &&
       this.current().kind === 'none' &&
       history.kind === 'loaded' &&
       !history.result.items.some(
@@ -360,6 +577,102 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   protected readonly claimSending = computed(
     () => this.claim().kind === 'sending',
   );
+  /** The verified owner read, if any. */
+  protected readonly currentOwnership = computed(() => {
+    const state = this.current();
+    return state.kind === 'loaded' ? state.ownership : null;
+  });
+  /**
+   * A transfer may be requested now: the vehicle answer allows it, no other
+   * ownership change is open, under way or of unknown outcome, a verified
+   * owner was read, the history page shown is this vehicle's latest answer
+   * (not hidden, failed or loading) without a pending record, and the whole
+   * history was read without one: the page shown when it holds every record,
+   * else every page (`scanOwnershipHistory`). A history that could not be
+   * read whole (failed, changed while read, too long) offers no transfer.
+   */
+  protected readonly canTransfer = computed(() => {
+    const shown = this.historyHere();
+    const scan = this.historyScanHere();
+    return (
+      this.transferAllowed() &&
+      this.claimNotice()?.kind !== 'unknown' &&
+      this.claim().kind === 'closed' &&
+      this.withdrawal().kind === 'closed' &&
+      this.current().kind === 'loaded' &&
+      this.history().kind === 'loaded' &&
+      shown !== null &&
+      !shown.items.some((o) => o.status === 'PENDING_VERIFICATION') &&
+      scan?.kind === 'done' &&
+      scan.result.kind === 'none'
+    );
+  });
+  protected readonly transferSending = computed(
+    () => this.transfer().kind === 'sending',
+  );
+  /** The form is shown: open and still allowed, or being confirmed or sent. */
+  protected readonly transferFormShown = computed(() => {
+    const kind = this.transfer().kind;
+    return (
+      kind === 'confirming' ||
+      kind === 'sending' ||
+      (kind === 'editing' && this.canTransfer())
+    );
+  });
+  protected readonly transferFailure = computed(() => {
+    const state = this.transfer();
+    return state.kind === 'editing' ? state.failure : null;
+  });
+  protected readonly transferIsOrganization = computed(
+    () => this.transferOwnerType() === 'ORGANIZATION',
+  );
+  /** The dates the API accepts, from the verified owner read. */
+  protected readonly transferRange = computed(() => {
+    const current = this.currentOwnership();
+    return current
+      ? transferDateRange(current.ownershipStartDate, this.today())
+      : null;
+  });
+  protected readonly transferOwnerError = computed(() => {
+    const local = this.transferSubmitted()
+      ? validateOwnershipTransferOwner(
+          this.transferOwnerType(),
+          this.transferOwnerId(),
+          this.currentOwnership(),
+        )
+      : null;
+    return local ?? this.transferOwnerServerError();
+  });
+  protected readonly transferDateError = computed(() => {
+    const range = this.transferRange();
+    const local =
+      this.transferSubmitted() && range
+        ? validateOwnershipTransferDate(this.transferDate(), range)
+        : null;
+    return local ?? this.transferDateServerError();
+  });
+  /** The confirmation shown, if any: what is about to be sent. */
+  protected readonly transferDialog = computed(() => {
+    const state = this.transfer();
+    if (state.kind !== 'confirming' && state.kind !== 'sending') {
+      return null;
+    }
+    const request = state.request;
+    const current = this.currentOwnership();
+    return {
+      sending: state.kind === 'sending',
+      vehicle: this.vehicleLabel(),
+      current: current
+        ? {
+            type: vehicleLabelOf(VEHICLE_PARTY_TYPE_LABELS, current.ownerType),
+            id: current.ownerUserId ?? current.ownerOrganizationId,
+          }
+        : null,
+      newType: vehicleLabelOf(VEHICLE_PARTY_TYPE_LABELS, request.newOwnerType),
+      newId: request.newOwnerUserId ?? request.newOwnerOrganizationId,
+      date: formatVehicleDate(request.transferDate),
+    };
+  });
   /** The record whose withdrawal is being confirmed or sent. */
   private readonly withdrawingId = computed(() => {
     const state = this.withdrawal();
@@ -405,6 +718,9 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
     const vehicleId$ = toObservable(this.vehicleId).pipe(
       distinctUntilChanged(),
     );
+    userId$
+      .pipe(takeUntilDestroyed())
+      .subscribe((userId) => this.userId.set(userId));
 
     combineLatest([
       vehicleId$,
@@ -444,16 +760,57 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
         this.checkReconciled();
       });
 
+    // The whole history, once per user, vehicle and attempt (not again for
+    // another page shown): from the page shown when it settles it, else read
+    // page by page. Another user or vehicle cancels the reading; an answer
+    // is only used for the key it was read for.
+    toObservable(this.historyScanTarget)
+      .pipe(
+        filter(
+          (target): target is NonNullable<typeof target> =>
+            target !== null && target.key !== this.historyScan()?.key,
+        ),
+        switchMap((target) => {
+          const shown = target.result;
+          if (!shown) {
+            // Wait for this vehicle's page (and stop reading another's).
+            return EMPTY;
+          }
+          const settled = ownershipHistoryPageConclusion(shown);
+          return settled
+            ? of({
+                key: target.key,
+                state: { kind: 'done', result: settled } as HistoryScanState,
+              })
+            : this.loadHistoryScan(target.vehicleId).pipe(
+                map((state) => ({ key: target.key, state })),
+              );
+        }),
+        takeUntilDestroyed(),
+      )
+      .subscribe((scan) => this.historyScan.set(scan));
+
     // Another vehicle or user: a claim of the one before must not reach it.
     combineLatest([vehicleId$, userId$])
       .pipe(takeUntilDestroyed())
       .subscribe(() => {
         this.closeClaim(true);
         this.closeWithdrawal(true);
+        this.closeTransfer(true);
       });
     this.claimForm.controls.ownershipStartDate.valueChanges
       .pipe(takeUntilDestroyed())
       .subscribe(() => this.claimDateServerError.set(null));
+    // Another owner type or id: the API's owner error was about the previous.
+    this.transferForm.controls.ownerType.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.transferOwnerServerError.set(null));
+    this.transferForm.controls.ownerId.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.transferOwnerServerError.set(null));
+    this.transferForm.controls.transferDate.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.transferDateServerError.set(null));
   }
 
   /**
@@ -505,9 +862,16 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
         operation: 'withdraw',
         traceId: null,
       });
+    } else if (this.transfer().kind === 'sending') {
+      this.claimSettled.emit({
+        kind: 'unknown',
+        operation: 'transfer',
+        traceId: null,
+      });
     }
     this.closeClaim(true);
     this.closeWithdrawal(true);
+    this.closeTransfer(true);
   }
 
   /** Opens the claim form; nothing is sent yet. */
@@ -515,6 +879,7 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
     if (
       this.claim().kind !== 'closed' ||
       this.withdrawal().kind !== 'closed' ||
+      this.transfer().kind !== 'closed' ||
       !this.canClaim()
     ) {
       return;
@@ -771,10 +1136,205 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
     this.syncBusy();
   }
 
-  /** Tells the page when a claim or a withdrawal starts or stops being sent. */
+  /** Opens the transfer form; nothing is sent yet. */
+  protected openTransfer(): void {
+    if (this.transfer().kind !== 'closed' || !this.canTransfer()) {
+      return;
+    }
+    this.today.set(utcToday());
+    this.transferForm.reset({
+      ownerType: 'USER',
+      ownerId: '',
+      transferDate: '',
+    });
+    this.transferSubmitted.set(false);
+    this.transferOwnerServerError.set(null);
+    this.transferDateServerError.set(null);
+    this.setTransfer({ kind: 'editing', failure: null });
+  }
+
+  protected cancelTransfer(): void {
+    if (this.transfer().kind === 'editing') {
+      this.closeTransfer(false);
+    }
+  }
+
+  /** Checks the form and asks to confirm; nothing is sent yet. */
+  protected reviewTransfer(): void {
+    if (this.transfer().kind !== 'editing') {
+      return;
+    }
+    if (!this.canTransfer()) {
+      this.closeTransfer(false);
+      return;
+    }
+    const today = utcToday();
+    this.today.set(today);
+    this.transferSubmitted.set(true);
+    const current = this.currentOwnership();
+    const { ownerType, ownerId, transferDate } =
+      this.transferForm.getRawValue();
+    if (
+      !current ||
+      validateOwnershipTransferOwner(ownerType, ownerId, current) ||
+      validateOwnershipTransferDate(
+        transferDate,
+        transferDateRange(current.ownershipStartDate, today),
+      )
+    ) {
+      return; // Shown on the fields.
+    }
+    this.setTransfer({
+      kind: 'confirming',
+      request: toTransferOwnershipRequest(ownerType, ownerId, transferDate),
+    });
+  }
+
+  /** "Quay lại" in the confirmation: back to the form, nothing sent. */
+  protected backToTransferForm(): void {
+    if (this.transfer().kind === 'confirming') {
+      this.setTransfer({ kind: 'editing', failure: null });
+    }
+  }
+
+  /** Sends the confirmed transfer once, if it is still allowed. */
+  protected confirmTransfer(): void {
+    const state = this.transfer();
+    if (state.kind !== 'confirming') {
+      return; // Already sending: a second click sends nothing.
+    }
+    if (!this.canTransfer()) {
+      this.closeTransfer(false);
+      return;
+    }
+    const request = state.request;
+    this.setTransfer({ kind: 'sending', request });
+    this.transferRequest = this.api
+      .transferOwnership(this.vehicleId(), request)
+      .subscribe({
+        next: (ownership) => {
+          this.closeTransfer(false);
+          this.claimSettled.emit({ kind: 'transferred', ownership });
+        },
+        error: (cause: unknown) => this.transferFailed(cause),
+      });
+  }
+
+  private transferFailed(cause: unknown): void {
+    const failure = describeApiError(cause, {
+      messages: VEHICLE_OWNERSHIP_TRANSFER_ERROR_MESSAGES,
+    });
+    const traceId = failure.error.traceId;
+    const field =
+      OWNERSHIP_TRANSFER_ERROR_FIELDS[failure.error.errorCode ?? ''];
+    switch (failure.kind) {
+      // The session moved on (or ended): the page follows the session.
+      case 'session-changed':
+      case 'unauthenticated':
+        this.closeTransfer(false);
+        return;
+      case 'not-found':
+        this.closeTransfer(false);
+        this.claimSettled.emit({ kind: 'not-found' });
+        return;
+      // Refused before anything was created: fixed, then sent again.
+      case 'validation': {
+        if (field) {
+          this.transferFieldError(field, failure.message);
+          return;
+        }
+        const errors = failure.fieldErrors;
+        const owner =
+          errors['newOwnerUserId'] ??
+          errors['newOwnerOrganizationId'] ??
+          errors['newOwnerType'] ??
+          null;
+        const date = errors['transferDate'] ?? null;
+        this.transferOwnerServerError.set(owner);
+        this.transferDateServerError.set(date);
+        this.setTransfer({
+          kind: 'editing',
+          failure: owner || date ? null : failure,
+        });
+        return;
+      }
+      case 'rate-limited':
+        this.setTransfer({ kind: 'editing', failure });
+        return;
+      case 'unavailable':
+        if (!ownershipTransferOutcomeUnknown(failure)) {
+          this.setTransfer({ kind: 'editing', failure });
+          return;
+        }
+        this.closeTransfer(false);
+        this.claimSettled.emit({
+          kind: 'unknown',
+          operation: 'transfer',
+          traceId,
+        });
+        return;
+      case 'business-rule':
+        // The owner or the date (the current owner, or today in UTC, moved
+        // on the server's side): fixed on its field, then sent again.
+        if (field) {
+          this.transferFieldError(field, failure.message);
+          return;
+        }
+        break;
+      case 'forbidden':
+      case 'conflict':
+        break;
+      default:
+        // An answer this panel does not know: the outcome is unknown.
+        this.closeTransfer(false);
+        this.claimSettled.emit({
+          kind: 'unknown',
+          operation: 'transfer',
+          traceId,
+        });
+        return;
+    }
+    // Refused by a rule or the permissions: show why; the page reloads.
+    this.closeTransfer(false);
+    this.claimSettled.emit({
+      kind: 'rejected',
+      operation: 'transfer',
+      message: failure.message,
+      traceId,
+    });
+  }
+
+  private transferFieldError(field: 'owner' | 'date', message: string): void {
+    (field === 'owner'
+      ? this.transferOwnerServerError
+      : this.transferDateServerError
+    ).set(message);
+    this.setTransfer({ kind: 'editing', failure: null });
+  }
+
+  /** Closes the form; `cancel`: drops a request in flight (its answer too). */
+  private closeTransfer(cancel: boolean): void {
+    if (cancel) {
+      this.transferRequest?.unsubscribe();
+    }
+    this.transferRequest = null;
+    this.setTransfer({ kind: 'closed' });
+    this.transferSubmitted.set(false);
+    this.transferOwnerServerError.set(null);
+    this.transferDateServerError.set(null);
+  }
+
+  private setTransfer(state: TransferState): void {
+    this.transfer.set(state);
+    this.syncBusy();
+  }
+
+  /** Tells the page when an ownership change starts or stops being sent. */
   private syncBusy(): void {
     const busy =
-      this.claim().kind === 'sending' || this.withdrawal().kind === 'sending';
+      this.claim().kind === 'sending' ||
+      this.withdrawal().kind === 'sending' ||
+      this.transfer().kind === 'sending';
     if (busy !== this.busySent) {
       this.busySent = busy;
       this.claimBusy.emit(busy);
@@ -791,6 +1351,14 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   protected retryHistory(): void {
     if (this.history().kind === 'failed') {
       this.historyRetries.next();
+    }
+  }
+
+  /** Reads the whole history again, after it could not be read whole. */
+  protected retryHistoryScan(): void {
+    const notice = this.historyScanNotice();
+    if (notice && notice.kind !== 'loading' && notice.kind !== 'too-long') {
+      this.historyScanAttempt.update((attempt) => attempt + 1);
     }
   }
 
@@ -828,6 +1396,23 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
     );
   }
 
+  /** Reads the whole history (see `scanOwnershipHistory`): reads only. */
+  private loadHistoryScan(vehicleId: string): Observable<HistoryScanState> {
+    return scanOwnershipHistory(this.api, vehicleId).pipe(
+      map((result): HistoryScanState => ({ kind: 'done', result })),
+      catchError((cause: unknown) => {
+        const failure = describeApiError(cause, {
+          messages: VEHICLE_OWNERSHIP_READ_MESSAGES,
+        });
+        return failure.kind === 'session-changed' ||
+          failure.kind === 'unauthenticated'
+          ? EMPTY
+          : of<HistoryScanState>({ kind: 'failed', failure });
+      }),
+      startWith<HistoryScanState>({ kind: 'loading' }),
+    );
+  }
+
   private loadHistory(
     vehicleId: string,
     userId: string,
@@ -839,7 +1424,7 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
     const previous = key === this.historyKey ? this.historyResult() : null;
     this.historyKey = key;
     return this.api.ownershipHistory(vehicleId, page > 1 ? { page } : {}).pipe(
-      map((result): HistoryState => ({ kind: 'loaded', result })),
+      map((result): HistoryState => ({ kind: 'loaded', key, result })),
       catchError((cause: unknown) => {
         const failure = describeApiError(cause, {
           messages: VEHICLE_OWNERSHIP_READ_MESSAGES,
@@ -859,14 +1444,21 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   }
 }
 
-/** The fields of one ownership record, in display order; unset ones left out. */
+/**
+ * The fields of one ownership record, in display order; unset ones left out.
+ * In the history a TRANSFER names its owner as the new one and its start as
+ * the transfer date, and a CANCELLED record (withdrawn, or the vehicle
+ * decommissioned) shows when it was cancelled: its last change
+ * (`updatedAt`), as nothing changes a cancelled record afterwards.
+ */
 function fieldsOf(
   ownership: VehicleOwnership,
   current: boolean,
 ): readonly OwnershipField[] {
+  const transfer = !current && ownership.claimType === 'TRANSFER';
   const fields: OwnershipField[] = [
     {
-      label: 'Loại chủ sở hữu',
+      label: transfer ? 'Loại chủ sở hữu mới' : 'Loại chủ sở hữu',
       value: vehicleLabelOf(VEHICLE_PARTY_TYPE_LABELS, ownership.ownerType),
     },
   ];
@@ -894,7 +1486,11 @@ function fieldsOf(
     });
   }
   fields.push({
-    label: current ? 'Sở hữu từ ngày' : 'Từ ngày',
+    label: current
+      ? 'Sở hữu từ ngày'
+      : transfer
+        ? 'Ngày chuyển nhượng'
+        : 'Từ ngày',
     value: formatVehicleDate(ownership.ownershipStartDate),
   });
   if (ownership.ownershipEndDate) {
@@ -923,6 +1519,12 @@ function fieldsOf(
     fields.push({
       label: 'Tạo lúc',
       value: formatVehicleDateTime(ownership.createdAt),
+    });
+  }
+  if (!current && ownership.status === 'CANCELLED') {
+    fields.push({
+      label: 'Hủy lúc',
+      value: formatVehicleDateTime(ownership.updatedAt),
     });
   }
   return fields;

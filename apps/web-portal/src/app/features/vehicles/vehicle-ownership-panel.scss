@@ -147,7 +147,8 @@ code {
   }
 
   &.created,
-  &.withdrawn {
+  &.withdrawn,
+  &.transferred {
     color: var(--fp-color-success, var(--fp-color-primary));
   }
 
@@ -161,11 +162,13 @@ code {
   }
 }
 
-.claim-open {
+.claim-open,
+.transfer-open {
   margin-top: var(--fp-space-4);
 }
 
-.claim-form {
+.claim-form,
+.transfer-form {
   display: flex;
   flex-direction: column;
   gap: var(--fp-space-3);
@@ -184,11 +187,28 @@ code {
   }
 }
 
-.claim-effect {
+.claim-effect,
+.transfer-effect,
+.history-scan {
   color: var(--fp-color-text-muted);
 }
 
-.claim-field {
+// A pending transfer next to the owner, and why no transfer is offered yet.
+.pending-transfer,
+.history-scan {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2);
+  align-items: baseline;
+  margin: var(--fp-space-4) 0 0;
+
+  p {
+    margin: 0;
+  }
+}
+
+.claim-field,
+.transfer-field {
   display: flex;
   flex-direction: column;
   gap: var(--fp-space-1);
@@ -207,7 +227,8 @@ code {
   }
 }
 
-.claim-error {
+.claim-error,
+.transfer-error {
   color: var(--fp-color-danger, currentcolor);
 }
 
@@ -230,4 +251,47 @@ code {
 .withdraw-error {
   margin: var(--fp-space-3) 0 0;
   color: var(--fp-color-danger, currentcolor);
+}
+
+// The transfer request shares the claim form's rules above.
+.transfer-field {
+  max-width: 28rem;
+}
+
+.transfer-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2) var(--fp-space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  legend {
+    padding: 0;
+  }
+
+  .required {
+    color: var(--fp-color-danger);
+  }
+}
+
+.choice {
+  display: flex;
+  gap: var(--fp-space-2);
+  align-items: center;
+}
+
+.transfer-summary {
+  display: grid;
+  gap: var(--fp-space-2);
+  margin: 0;
+
+  dt {
+    color: var(--fp-color-text-muted);
+  }
+
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
 }

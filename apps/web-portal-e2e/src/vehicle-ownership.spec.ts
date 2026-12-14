@@ -76,8 +76,9 @@ async function setUp(
   url: string,
   setup: (api: FakeApi) => void = () => undefined,
   vehicles: VehicleSummary[] = [owned, operated, unverified],
+  organizations = [anOrganization()],
 ) {
-  const api = new FakeApi(user, [anOrganization()]);
+  const api = new FakeApi(user, organizations);
   api.vehiclesByUser[user.id] = vehicles.map((v) => ({ ...v }));
   api.vehicleDetails[owned.id] = aVehicle({
     ...owned,
@@ -107,8 +108,15 @@ async function openVehicle(
   page: Page,
   vehicle: VehicleSummary,
   setup: (api: FakeApi) => void = () => undefined,
+  organizations?: Parameters<typeof setUp>[4],
 ) {
-  const api = await setUp(page, `/vehicles/${vehicle.id}`, setup);
+  const api = await setUp(
+    page,
+    `/vehicles/${vehicle.id}`,
+    setup,
+    undefined,
+    organizations,
+  );
   await expect(heading(page)).toHaveText(vehicle.licensePlate);
   return api;
 }
@@ -389,7 +397,8 @@ test.describe('vehicle ownership', () => {
     await openVehicle(page, owned);
     await expect(records(page)).toHaveCount(2);
 
-    expect(bodies.length).toBeGreaterThanOrEqual(2);
+    // Each body is read after its response event: wait for both.
+    await expect.poll(() => bodies.length).toBeGreaterThanOrEqual(2);
     for (const body of bodies) {
       expect(body).not.toMatch(/token|fullName|ownerName/i);
     }
@@ -1248,5 +1257,688 @@ test.describe('fake API: ownership withdrawals', () => {
       'CANCELLED',
       'PENDING_VERIFICATION',
     ]);
+  });
+});
+
+/** Another user and another organization, both existing and active. */
+const BUYER = '0193a8c0-0000-7000-8000-0000000000a9';
+const OTHER_ORG = '0193a8c0-0000-7000-8000-0000000000c9';
+
+function withTransferParties(api: FakeApi) {
+  api.activeTransferUsers.push(BUYER);
+  api.activeTransferOrganizations.push(OTHER_ORG);
+}
+
+test.describe('vehicle ownership transfer', () => {
+  const transferButton = (page: Page) =>
+    page.getByRole('button', { name: 'Chuyển nhượng quyền sở hữu' });
+  const form = (page: Page) => current(page).locator('form.transfer-form');
+  const ownerInput = (page: Page) =>
+    page.locator('#fp-vehicle-ownership-transfer-owner');
+  const dateInput = (page: Page) => page.getByLabel('Ngày chuyển nhượng');
+  const dialog = (page: Page) => page.getByRole('alertdialog');
+  const notice = (page: Page) => current(page).locator('.claim-notice');
+  const ownershipField = (page: Page) =>
+    fieldOf(page.locator('section[data-section="general"]'), 'Xác minh sở hữu');
+
+  async function fill(
+    page: Page,
+    type: 'Cá nhân (người dùng)' | 'Tổ chức',
+    id: string,
+    date: string,
+  ) {
+    await transferButton(page).click();
+    await form(page).getByLabel(type).check();
+    await ownerInput(page).fill(id);
+    await dateInput(page).fill(date);
+    await form(page).getByRole('button', { name: 'Tiếp tục' }).click();
+  }
+
+  test('requests a transfer to a user; it shows pending and the verified owner stays', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, withTransferParties);
+    await expect(records(page)).toHaveCount(2);
+
+    await fill(page, 'Cá nhân (người dùng)', BUYER, '2026-09-01');
+    await expect(dialog(page)).toContainText('Gửi yêu cầu chuyển nhượng?');
+    await expect(dialog(page)).toContainText('51C12345');
+    await expect(dialog(page)).toContainText(`Tổ chức – ${ORG}`);
+    await expect(dialog(page)).toContainText(`Cá nhân – ${BUYER}`);
+    await expect(dialog(page)).toContainText('1 thg 9, 2026');
+    expect(api.ownershipTransferBodies).toEqual([]);
+    await dialog(page).getByRole('button', { name: 'Gửi yêu cầu' }).click();
+
+    await expect(notice(page)).toContainText('Đã gửi yêu cầu chuyển nhượng.');
+    expect(api.ownershipTransferBodies).toEqual([
+      {
+        newOwnerType: 'USER',
+        newOwnerUserId: BUYER,
+        newOwnerOrganizationId: null,
+        transferDate: '2026-09-01',
+        supportingDocumentId: null,
+      },
+    ]);
+    // Read again: the pending transfer, and the owner as it was.
+    await expect(records(page)).toHaveCount(3);
+    await expect(
+      records(page).filter({ hasText: 'Chờ xác minh' }),
+    ).toContainText(BUYER);
+    await expect(current(page).locator('.verified')).toHaveText('Đã xác minh');
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await expect(ownershipField(page)).toHaveText('Đã xác minh');
+    await expect(transferButton(page)).toHaveCount(0);
+    expect(api.ownershipHistoryQueries).toEqual(['', '']);
+  });
+
+  test('requests a transfer to an organization: only its id is sent', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, withTransferParties);
+    await fill(page, 'Tổ chức', OTHER_ORG, '2026-09-01');
+    await dialog(page).getByRole('button', { name: 'Gửi yêu cầu' }).click();
+    await expect(notice(page)).toContainText('Đã gửi yêu cầu chuyển nhượng.');
+    expect(api.ownershipTransferBodies).toEqual([
+      {
+        newOwnerType: 'ORGANIZATION',
+        newOwnerUserId: null,
+        newOwnerOrganizationId: OTHER_ORG,
+        transferDate: '2026-09-01',
+        supportingDocumentId: null,
+      },
+    ]);
+  });
+
+  test('is offered only with OWNERSHIP.MANAGE, a verified owner and nothing pending', async ({
+    page,
+  }) => {
+    await openVehicle(page, owned, (api) => {
+      api.vehiclePermissions[user.id] = {
+        [owned.id]: ['VEHICLES.VEHICLE.READ', 'VEHICLES.VEHICLE.MANAGE'],
+      };
+    });
+    await expect(current(page).locator('.verified')).toBeVisible();
+    await expect(records(page)).toHaveCount(2);
+    await expect(transferButton(page)).toHaveCount(0);
+  });
+
+  test('is not offered while a transfer is pending, though the vehicle reads VERIFIED', async ({
+    page,
+  }) => {
+    await openVehicle(page, owned, withPendingTransfer);
+    await expect(records(page)).toHaveCount(3);
+    await expect(ownershipField(page)).toHaveText('Đã xác minh');
+    await expect(transferButton(page)).toHaveCount(0);
+  });
+
+  test('is not offered without a verified owner', async ({ page }) => {
+    await openVehicle(page, unverified);
+    await expect(records(page)).toHaveCount(1);
+    await expect(transferButton(page)).toHaveCount(0);
+  });
+
+  test('cannot send a missing or invalid owner, the current owner, or a date out of range', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, withTransferParties);
+    await transferButton(page).click();
+    await expect(dateInput(page)).toHaveAttribute('min', '2026-06-02');
+    const next = form(page).getByRole('button', { name: 'Tiếp tục' });
+
+    await next.click();
+    await expect(form(page)).toContainText(
+      'Vui lòng nhập mã người dùng của chủ sở hữu mới.',
+    );
+    await expect(form(page)).toContainText('Vui lòng chọn ngày chuyển nhượng.');
+    await ownerInput(page).fill('not-an-id');
+    await expect(form(page)).toContainText('Mã không hợp lệ.');
+    await form(page).getByLabel('Tổ chức').check();
+    await ownerInput(page).fill(ORG);
+    await expect(form(page)).toContainText(
+      'Chủ sở hữu mới trùng với chủ sở hữu hiện tại.',
+    );
+    await ownerInput(page).fill(OTHER_ORG);
+    await dateInput(page).fill('2026-06-01');
+    await next.click();
+    await expect(form(page)).toContainText(
+      'Ngày chuyển nhượng phải sau ngày bắt đầu sở hữu của chủ sở hữu hiện tại.',
+    );
+    await dateInput(page).fill('2099-01-01');
+    await expect(form(page)).toContainText(
+      'Ngày chuyển nhượng không được ở tương lai (theo giờ UTC).',
+    );
+    await expect(dialog(page)).toHaveCount(0);
+    expect(api.ownershipTransferBodies).toEqual([]);
+  });
+
+  test('shows Party.NotFound on the owner id and keeps the form; a conflict reloads', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, (fake) => {
+      withTransferParties(fake);
+      fake.ownershipTransferFailures.push({
+        status: 422,
+        errorCode: 'Ownership.ClaimPending',
+      });
+    });
+    // Not an existing, active user: refused by the API itself.
+    await fill(
+      page,
+      'Cá nhân (người dùng)',
+      '0193a8c0-0000-7000-8000-00000000dead',
+      '2026-09-01',
+    );
+    await dialog(page).getByRole('button', { name: 'Gửi yêu cầu' }).click();
+    await expect(form(page)).toContainText(
+      'Không có người dùng hoặc tổ chức đang hoạt động nào với mã này.',
+    );
+    await expect(ownerInput(page)).toHaveAttribute('aria-invalid', 'true');
+
+    await ownerInput(page).fill(BUYER);
+    await form(page).getByRole('button', { name: 'Tiếp tục' }).click();
+    await dialog(page).getByRole('button', { name: 'Gửi yêu cầu' }).click();
+    await expect(notice(page)).toContainText(
+      'Phương tiện đã có một yêu cầu sở hữu hoặc chuyển nhượng đang chờ xác minh.',
+    );
+    await expect.poll(() => api.ownershipHistoryQueries.length).toBe(2);
+    expect(api.ownershipTransferBodies).toHaveLength(2);
+  });
+
+  test('never resends when the outcome is unknown; reloading on request tells what happened', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, (fake) => {
+      withTransferParties(fake);
+      // Created, but the answer is lost.
+      fake.ownershipTransferFailures.push({ status: 503, applied: true });
+    });
+    await fill(page, 'Cá nhân (người dùng)', BUYER, '2026-09-01');
+    await dialog(page).getByRole('button', { name: 'Gửi yêu cầu' }).click();
+
+    await expect(notice(page)).toContainText(
+      'Chưa xác nhận được kết quả yêu cầu chuyển nhượng.',
+    );
+    await expect.poll(() => api.ownershipHistoryQueries.length).toBe(2);
+    await expect(transferButton(page)).toHaveCount(0);
+    await expect(form(page)).toHaveCount(0);
+
+    await notice(page)
+      .getByRole('button', { name: 'Tải lại thông tin sở hữu' })
+      .click();
+    await expect(notice(page)).toHaveCount(0);
+    await expect(records(page).filter({ hasText: 'Chờ xác minh' })).toHaveCount(
+      1,
+    );
+    await expect(transferButton(page)).toHaveCount(0);
+    expect(api.ownershipTransferBodies).toHaveLength(1);
+  });
+
+  test('fits a phone screen, form and confirmation open', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    const api = await openVehicle(page, owned, withTransferParties);
+    await transferButton(page).click();
+    await ownerInput(page).fill(BUYER);
+    await dateInput(page).fill('2026-09-01');
+    const overflow = () =>
+      page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+    expect(await overflow()).toBeLessThanOrEqual(0);
+    for (const control of [ownerInput(page), dateInput(page)]) {
+      const box = await control.boundingBox();
+      expect(box && box.x + box.width).toBeLessThanOrEqual(360);
+    }
+    await form(page).getByRole('button', { name: 'Tiếp tục' }).click();
+    for (const name of ['Quay lại', 'Gửi yêu cầu']) {
+      const box = await dialog(page)
+        .getByRole('button', { name })
+        .boundingBox();
+      expect(box && box.x + box.width).toBeLessThanOrEqual(360);
+    }
+    expect(await overflow()).toBeLessThanOrEqual(0);
+    await dialog(page).getByRole('button', { name: 'Gửi yêu cầu' }).click();
+    await expect(notice(page)).toContainText('Đã gửi yêu cầu chuyển nhượng.');
+    expect(api.ownershipTransferBodies).toHaveLength(1);
+  });
+});
+
+/** The fake API's transfer handler, called directly. */
+test.describe('fake API: ownership transfers', () => {
+  async function signedIn(
+    page: Page,
+    setup: (api: FakeApi) => void = () => undefined,
+  ) {
+    const api = await openVehicle(page, owned, (fake) => {
+      withTransferParties(fake);
+      setup(fake);
+    });
+    const token = api.issuedTokens.at(-2) ?? '';
+    const post = (id: string, body: unknown, auth = `Bearer ${token}`) =>
+      page.evaluate(
+        async ({ path, body, auth }) => {
+          const response = await fetch(path, {
+            method: 'POST',
+            headers: {
+              Authorization: auth,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(body),
+          });
+          const text = await response.text();
+          const json = text ? JSON.parse(text) : null;
+          return {
+            status: response.status,
+            errorCode: json?.errorCode ?? null,
+            body: json,
+          };
+        },
+        { path: `/api/vehicles/${id}/ownerships/transfers`, body, auth },
+      );
+    return { api, post };
+  }
+  const toBuyer = {
+    newOwnerType: 'USER',
+    newOwnerUserId: BUYER,
+    transferDate: '2026-09-01',
+  };
+
+  test('checks in TransferAsync’s order and creates one pending TRANSFER, the owner unchanged', async ({
+    page,
+  }) => {
+    const unrelated = '0193a8c0-0000-7000-8000-00000000beef';
+    const { api, post } = await signedIn(page);
+
+    expect((await post('not-a-guid', toBuyer)).status).toBe(404);
+    expect((await post(owned.id, toBuyer, 'Bearer unknown')).status).toBe(401);
+    expect((await post(owned.id, {})).body.errors).toMatchObject({
+      NewOwnerType: expect.anything(),
+      TransferDate: expect.anything(),
+    });
+    expect(
+      (await post(owned.id, { ...toBuyer, transferDate: '2026-02-30' })).body
+        .errors,
+    ).toHaveProperty(['$.transferDate']);
+    // The party, before the vehicle is read.
+    expect(
+      await post(unrelated, {
+        ...toBuyer,
+        newOwnerOrganizationId: OTHER_ORG,
+      }),
+    ).toMatchObject({ status: 400, errorCode: 'Party.TypeInvalid' });
+    expect(
+      await post(unrelated, { ...toBuyer, newOwnerType: 'ORGANIZATION' }),
+    ).toMatchObject({ status: 400, errorCode: 'Party.TypeInvalid' });
+    expect(await post(unrelated, toBuyer)).toMatchObject({
+      status: 404,
+      errorCode: 'Vehicle.NotFound',
+    });
+    expect(await post(operated.id, toBuyer)).toMatchObject({
+      status: 403,
+      errorCode: 'Vehicle.Forbidden',
+    });
+    expect(
+      await post(owned.id, { ...toBuyer, newOwnerUserId: unrelated }),
+    ).toMatchObject({ status: 400, errorCode: 'Party.NotFound' });
+    expect(
+      await post(owned.id, {
+        ...toBuyer,
+        supportingDocumentId: '0193a8c0-0000-7000-8000-0000000000d1',
+      }),
+    ).toMatchObject({ status: 400, errorCode: 'Document.NotUsable' });
+    expect(await post(unverified.id, toBuyer)).toMatchObject({
+      status: 422,
+      errorCode: 'Ownership.NotVerified',
+    });
+    expect(
+      await post(owned.id, {
+        newOwnerType: 'ORGANIZATION',
+        newOwnerOrganizationId: ORG,
+        transferDate: '2026-09-01',
+      }),
+    ).toMatchObject({
+      status: 422,
+      errorCode: 'Ownership.TransferToSameOwner',
+    });
+    expect(
+      await post(owned.id, { ...toBuyer, transferDate: '2026-06-01' }),
+    ).toMatchObject({ status: 422, errorCode: 'Ownership.PeriodsOverlap' });
+    expect(
+      await post(owned.id, { ...toBuyer, transferDate: '2099-01-01' }),
+    ).toMatchObject({ status: 422, errorCode: 'Ownership.StartInFuture' });
+
+    const created = await post(owned.id, {
+      ...toBuyer,
+      newOwnerOrganizationId: null,
+      supportingDocumentId: null,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({
+      vehicleId: owned.id,
+      ownerType: 'USER',
+      ownerUserId: BUYER,
+      ownerOrganizationId: null,
+      claimType: 'TRANSFER',
+      status: 'PENDING_VERIFICATION',
+      ownershipStartDate: '2026-09-01',
+      requestedByUserId: user.id,
+    });
+    expect(await post(owned.id, toBuyer)).toMatchObject({
+      status: 422,
+      errorCode: 'Ownership.ClaimPending',
+    });
+    expect(
+      api.vehicleOwnerships[owned.id].map((o) => [o.id, o.status]),
+    ).toEqual([
+      [endedUser.id, 'ENDED'],
+      [verifiedOrg.id, 'VERIFIED'],
+      [created.body.id, 'PENDING_VERIFICATION'],
+    ]);
+    expect(api.vehicleDetails[owned.id].ownershipStatus).toBe('VERIFIED');
+  });
+
+  test('refuses an inactive managing party and a decommissioned vehicle; accepts again after a withdrawal', async ({
+    page,
+  }) => {
+    const { api, post } = await signedIn(page);
+    api.inactiveManagerVehicles.push(owned.id);
+    expect(await post(owned.id, toBuyer)).toMatchObject({
+      status: 422,
+      errorCode: 'Vehicle.PartyNotActive',
+    });
+    api.inactiveManagerVehicles.length = 0;
+
+    const detail = api.vehicleDetails[owned.id];
+    api.vehicleDetails[owned.id] = { ...detail, status: 'DECOMMISSIONED' };
+    expect(await post(owned.id, toBuyer)).toMatchObject({
+      status: 422,
+      errorCode: 'Vehicle.Decommissioned',
+    });
+    api.vehicleDetails[owned.id] = detail;
+
+    const first = await post(owned.id, toBuyer);
+    expect(first.status).toBe(201);
+    api.vehicleOwnerships[owned.id] = api.vehicleOwnerships[owned.id].map(
+      (o) => (o.id === first.body.id ? { ...o, status: 'CANCELLED' } : o),
+    );
+    expect(
+      (await post(owned.id, { ...toBuyer, transferDate: '2026-09-02' })).status,
+    ).toBe(201);
+  });
+});
+
+test.describe('vehicle ownership transfer states', () => {
+  const transferButton = (page: Page) =>
+    page.getByRole('button', { name: 'Chuyển nhượng quyền sở hữu' });
+  const pendingNote = (page: Page) =>
+    current(page).locator('.pending-transfer');
+  const recordOf = (page: Page, id: string) =>
+    history(page).locator(`.record[data-ownership-id="${id}"]`);
+  const ownershipField = (page: Page) =>
+    fieldOf(page.locator('section[data-section="general"]'), 'Xác minh sở hữu');
+  const ADMIN = '0193a8c0-0000-7000-8000-0000000000e9';
+
+  /** Rejected transfers of `owned`, started after its owner, newest first. */
+  const rejectedTransfers = (count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      aVehicleOwnership({
+        id: `0193a8c0-0000-7000-8000-0000000e${String(i).padStart(4, '0')}`,
+        vehicleId: owned.id,
+        ownerUserId: BUYER,
+        claimType: 'TRANSFER',
+        status: 'REJECTED',
+        ownershipStartDate: `2026-08-${String(28 - i).padStart(2, '0')}`,
+        verifiedAt: '2026-09-01T00:00:00+00:00',
+        rejectionReason: 'Giấy tờ không khớp',
+      }),
+    );
+
+  test('reads a long history whole before offering a transfer', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, (fake) => {
+      fake.vehicleOwnerships[owned.id] = [
+        endedUser,
+        verifiedOrg,
+        ...manyClaims(owned.id, 24),
+      ];
+    });
+    await expect(records(page)).toHaveCount(20);
+    await expect(history(page).getByText('Trang 1 / 2')).toBeVisible();
+    await expect(transferButton(page)).toBeVisible();
+    expect(api.ownershipHistoryQueries).toEqual(['', '?page=1&pageSize=100']);
+  });
+
+  test('a pending transfer on a later page offers no transfer and is told next to the owner', async ({
+    page,
+  }) => {
+    const later = { ...pendingTransfer, ownershipStartDate: '2026-07-01' };
+    await openVehicle(page, owned, (fake) => {
+      fake.vehicleOwnerships[owned.id] = [
+        endedUser,
+        verifiedOrg,
+        ...rejectedTransfers(25),
+        later,
+      ];
+    });
+    await expect(records(page)).toHaveCount(20);
+    await expect(
+      history(page).locator('.record[data-status="PENDING_VERIFICATION"]'),
+    ).toHaveCount(0);
+    await expect(pendingNote(page)).toContainText(BUYER);
+    await expect(pendingNote(page)).toContainText(
+      'Chủ sở hữu hiện tại giữ nguyên cho đến khi yêu cầu được xác minh.',
+    );
+    await expect(transferButton(page)).toHaveCount(0);
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await expect(ownershipField(page)).toHaveText('Đã xác minh');
+
+    await history(page).getByRole('button', { name: 'Trang sau' }).click();
+    await expect(recordOf(page, later.id)).toHaveAttribute(
+      'data-claim-type',
+      'TRANSFER',
+    );
+    await expect(
+      recordOf(page, later.id).getByRole('button', { name: /^Thu hồi/ }),
+    ).toBeVisible();
+  });
+
+  test('says so, and offers no transfer, when the whole history cannot be read', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, (fake) => {
+      fake.vehicleOwnerships[owned.id] = [
+        endedUser,
+        verifiedOrg,
+        ...manyClaims(owned.id, 24),
+      ];
+      // The page shown answers; the whole-history read fails.
+      fake.ownershipHistoryFailures.push({ status: 503, pageSize: 100 });
+    });
+    await expect(records(page)).toHaveCount(20);
+    const notice = current(page).locator('.history-scan');
+    await expect(notice).toContainText(
+      'Chưa kiểm tra được toàn bộ lịch sử sở hữu.',
+    );
+    await expect(transferButton(page)).toHaveCount(0);
+    expect(api.ownershipHistoryQueries).toEqual(['', '?page=1&pageSize=100']);
+
+    // Read again only on request.
+    await notice.getByRole('button', { name: 'Kiểm tra lại' }).click();
+    await expect(transferButton(page)).toBeVisible();
+    await expect(notice).toHaveCount(0);
+    expect(api.ownershipHistoryQueries).toEqual([
+      '',
+      '?page=1&pageSize=100',
+      '?page=1&pageSize=100',
+    ]);
+  });
+
+  /** Requests a transfer of `owned` in the UI; returns the record created. */
+  async function requestTransfer(
+    page: Page,
+    api: FakeApi,
+    type: 'Cá nhân (người dùng)' | 'Tổ chức',
+    ownerId: string,
+  ) {
+    await transferButton(page).click();
+    await current(page).getByLabel(type).check();
+    await page.locator('#fp-vehicle-ownership-transfer-owner').fill(ownerId);
+    await page.getByLabel('Ngày chuyển nhượng').fill('2026-09-01');
+    await page.getByRole('button', { name: 'Tiếp tục' }).click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: 'Gửi yêu cầu' })
+      .click();
+    await expect(pendingNote(page)).toContainText(ownerId);
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    const [created] = api.vehicleOwnerships[owned.id].filter(
+      (o) => o.status === 'PENDING_VERIFICATION',
+    );
+    expect(created?.claimType).toBe('TRANSFER');
+    return created;
+  }
+
+  test('after the platform verifies a transfer to another organization of the user, the new owner is current and the one before ENDED', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, undefined, [
+      anOrganization(),
+      anOrganization({ id: OTHER_ORG }),
+    ]);
+    const created = await requestTransfer(page, api, 'Tổ chức', OTHER_ORG);
+
+    api.verifyOwnership(owned.id, created.id, ADMIN);
+    await page.reload();
+    await expect(heading(page)).toHaveText(owned.licensePlate);
+
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(OTHER_ORG);
+    await expect(fieldOf(current(page), 'Hình thức')).toHaveText(
+      'Chuyển nhượng',
+    );
+    await expect(pendingNote(page)).toHaveCount(0);
+    await expect(recordOf(page, created.id)).toHaveAttribute(
+      'data-status',
+      'VERIFIED',
+    );
+    await expect(recordOf(page, verifiedOrg.id)).toHaveAttribute(
+      'data-status',
+      'ENDED',
+    );
+    await expect(
+      fieldOf(recordOf(page, verifiedOrg.id), 'Đến ngày'),
+    ).toHaveText('31 thg 8, 2026');
+    await expect(ownershipField(page)).toHaveText('Đã xác minh');
+    // The user still manages it, through the new owner: offered from the day
+    // after the new start.
+    await transferButton(page).click();
+    await expect(page.getByLabel('Ngày chuyển nhượng')).toHaveAttribute(
+      'min',
+      '2026-09-02',
+    );
+  });
+
+  test('after the platform verifies a transfer to another user, the previous manager no longer reads the vehicle', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, withTransferParties);
+    const created = await requestTransfer(
+      page,
+      api,
+      'Cá nhân (người dùng)',
+      BUYER,
+    );
+
+    // The managing party is the verified owner: now BUYER, not ORG.
+    api.verifyOwnership(owned.id, created.id, ADMIN);
+    await page.reload();
+    await expect(
+      page.getByRole('heading', { name: 'Không tìm thấy phương tiện' }),
+    ).toBeVisible();
+    await expect(current(page)).toHaveCount(0);
+    await expect(transferButton(page)).toHaveCount(0);
+  });
+
+  test('a transfer filed meanwhile elsewhere is refused by the API, then shown; nothing is resent', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, withTransferParties);
+    await expect(transferButton(page)).toBeVisible();
+    // Another tab or user files one after this page read the history.
+    api.vehicleOwnerships[owned.id].push({
+      ...pendingTransfer,
+      ownerUserId: OTHER_ORG.replace('c9', 'a8'),
+    });
+
+    await transferButton(page).click();
+    await page.locator('#fp-vehicle-ownership-transfer-owner').fill(BUYER);
+    await page.getByLabel('Ngày chuyển nhượng').fill('2026-09-01');
+    await page.getByRole('button', { name: 'Tiếp tục' }).click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: 'Gửi yêu cầu' })
+      .click();
+
+    await expect(current(page).locator('.claim-notice')).toContainText(
+      'Phương tiện đã có một yêu cầu sở hữu hoặc chuyển nhượng đang chờ xác minh.',
+    );
+    // Read again: the other transfer, and still the same owner.
+    await expect(pendingNote(page)).toContainText(
+      OTHER_ORG.replace('c9', 'a8'),
+    );
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await expect(transferButton(page)).toHaveCount(0);
+    expect(api.ownershipTransferBodies).toHaveLength(1);
+    expect(
+      api.vehicleOwnerships[owned.id].filter(
+        (o) => o.status === 'PENDING_VERIFICATION',
+      ),
+    ).toHaveLength(1);
+  });
+
+  test('after the platform rejects it, the owner stays and a new transfer is offered', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, withPendingTransfer);
+    await expect(pendingNote(page)).toBeVisible();
+    await expect(transferButton(page)).toHaveCount(0);
+
+    api.rejectOwnership(owned.id, pendingTransfer.id, ADMIN, 'Sai giấy tờ');
+    await page.reload();
+    await expect(heading(page)).toHaveText(owned.licensePlate);
+    await expect(recordOf(page, pendingTransfer.id)).toHaveAttribute(
+      'data-status',
+      'REJECTED',
+    );
+    await expect(
+      fieldOf(recordOf(page, pendingTransfer.id), 'Lý do từ chối'),
+    ).toHaveText('Sai giấy tờ');
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await expect(pendingNote(page)).toHaveCount(0);
+    await expect(transferButton(page)).toBeVisible();
+  });
+
+  test('a withdrawn transfer stays CANCELLED with its time, the owner unchanged, and a new one is offered', async ({
+    page,
+  }) => {
+    await openVehicle(page, owned, withPendingTransfer);
+    await recordOf(page, pendingTransfer.id)
+      .getByRole('button', { name: /^Thu hồi/ })
+      .click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: 'Thu hồi' })
+      .click();
+    await expect(recordOf(page, pendingTransfer.id)).toHaveAttribute(
+      'data-status',
+      'CANCELLED',
+    );
+    await expect(
+      fieldOf(recordOf(page, pendingTransfer.id), 'Hủy lúc'),
+    ).not.toBeEmpty();
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await expect(pendingNote(page)).toHaveCount(0);
+    await expect(transferButton(page)).toBeVisible();
   });
 });

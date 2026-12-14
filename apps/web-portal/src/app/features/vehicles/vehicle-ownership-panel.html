@@ -16,6 +16,12 @@
     Đã thu hồi yêu cầu. Bản ghi được chuyển sang trạng thái Đã hủy và vẫn được
     giữ trong lịch sử sở hữu.
   </p>
+  } @case ('transferred') {
+  <p class="claim-notice transferred" role="status">
+    <i class="pi pi-check-circle" aria-hidden="true"></i>
+    Đã gửi yêu cầu chuyển nhượng. Yêu cầu đang chờ nền tảng xác minh; chủ sở hữu
+    hiện tại không thay đổi cho đến khi đó.
+  </p>
   } @case ('rejected') {
   <div class="claim-notice rejected" role="alert">
     <p>
@@ -32,9 +38,12 @@
       <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
       @if (notice.operation === 'withdraw') { Chưa xác nhận được kết quả thu hồi
       yêu cầu sở hữu. Yêu cầu có thể đã được thu hồi. Hãy tải lại thông tin sở
-      hữu để kiểm tra trước khi thao tác tiếp. } @else { Chưa xác nhận được kết
-      quả tạo yêu cầu xác nhận quyền sở hữu. Yêu cầu có thể đã được tạo. Hãy tải
-      lại thông tin sở hữu để kiểm tra trước khi tạo yêu cầu mới. }
+      hữu để kiểm tra trước khi thao tác tiếp. } @else if (notice.operation ===
+      'transfer') { Chưa xác nhận được kết quả yêu cầu chuyển nhượng. Yêu cầu có
+      thể đã được tạo. Hãy tải lại thông tin sở hữu để kiểm tra trước khi thao
+      tác tiếp. } @else { Chưa xác nhận được kết quả tạo yêu cầu xác nhận quyền
+      sở hữu. Yêu cầu có thể đã được tạo. Hãy tải lại thông tin sở hữu để kiểm
+      tra trước khi tạo yêu cầu mới. }
     </p>
     @if (notice.traceId; as traceId) {
     <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
@@ -95,7 +104,17 @@
     </div>
     }
   </dl>
-  } } } @if (claimFormShown()) {
+  @if (pendingTransfer(); as pending) {
+  <p class="pending-transfer" role="status">
+    <i class="pi pi-hourglass" aria-hidden="true"></i>
+    <span>
+      Có yêu cầu chuyển nhượng từ ngày {{ pending.date }} sang chủ sở hữu mới
+      ({{ pending.ownerType }}, mã <code>{{ pending.ownerId }}</code>) đang chờ
+      nền tảng xác minh. Chủ sở hữu hiện tại giữ nguyên cho đến khi yêu cầu được
+      xác minh.
+    </span>
+  </p>
+  } } } } @if (claimFormShown()) {
   <form
     class="claim-form"
     novalidate
@@ -173,6 +192,178 @@
     <i class="pi pi-file-plus" pButtonIcon aria-hidden="true"></i>
     <span pButtonLabel>Tạo yêu cầu xác nhận quyền sở hữu</span>
   </button>
+  } @if (transferFormShown()) {
+  <form
+    class="transfer-form"
+    novalidate
+    [formGroup]="transferForm"
+    aria-labelledby="fp-vehicle-ownership-transfer-heading"
+    [attr.aria-busy]="transferSending() ? 'true' : null"
+    (ngSubmit)="reviewTransfer()"
+  >
+    <h3 id="fp-vehicle-ownership-transfer-heading">
+      Yêu cầu chuyển nhượng quyền sở hữu
+    </h3>
+    <p class="transfer-effect">
+      Yêu cầu chờ nền tảng xác minh. Chủ sở hữu hiện tại vẫn giữ quyền sở hữu
+      cho đến khi yêu cầu được xác minh.
+    </p>
+    <fieldset class="transfer-choices">
+      <legend>
+        Chủ sở hữu mới là <span class="required" aria-hidden="true">*</span>
+      </legend>
+      <label class="choice" [for]="transferIds.type + '-USER'">
+        <input
+          type="radio"
+          [id]="transferIds.type + '-USER'"
+          formControlName="ownerType"
+          value="USER"
+        />
+        Cá nhân (người dùng)
+      </label>
+      <label class="choice" [for]="transferIds.type + '-ORGANIZATION'">
+        <input
+          type="radio"
+          [id]="transferIds.type + '-ORGANIZATION'"
+          formControlName="ownerType"
+          value="ORGANIZATION"
+        />
+        Tổ chức
+      </label>
+    </fieldset>
+    <div class="transfer-field">
+      <label [for]="transferIds.owner">
+        {{ transferIsOrganization() ? 'Mã tổ chức' : 'Mã người dùng' }} của chủ
+        sở hữu mới
+        <span class="required" aria-hidden="true">*</span>
+      </label>
+      <input
+        pInputText
+        [id]="transferIds.owner"
+        type="text"
+        formControlName="ownerId"
+        required
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+        [readonly]="transfer().kind !== 'editing'"
+        [attr.aria-invalid]="!!transferOwnerError()"
+        [attr.aria-describedby]="
+          transferIds.owner +
+          '-hint' +
+          (transferOwnerError() ? ' ' + transferOwnerErrorId : '')
+        "
+      />
+      <small class="hint" [id]="transferIds.owner + '-hint'">
+        Nhập mã của một {{ transferIsOrganization() ? 'tổ chức' : 'người dùng'
+        }} đang hoạt động trên nền tảng. Hệ thống không tìm theo tên; mã không
+        tồn tại sẽ bị từ chối khi gửi.
+      </small>
+      <fp-ui-field-error
+        [fieldId]="transferIds.owner"
+        [message]="transferOwnerError()"
+      />
+    </div>
+    <div class="transfer-field">
+      <label [for]="transferIds.date">
+        Ngày chuyển nhượng
+        <span class="required" aria-hidden="true">*</span>
+      </label>
+      <input
+        pInputText
+        [id]="transferIds.date"
+        type="date"
+        formControlName="transferDate"
+        required
+        [min]="transferRange()?.min ?? null"
+        [max]="transferRange()?.max ?? null"
+        [readonly]="transfer().kind !== 'editing'"
+        [attr.aria-invalid]="!!transferDateError()"
+        [attr.aria-describedby]="
+          transferIds.date +
+          '-hint' +
+          (transferDateError() ? ' ' + transferDateErrorId : '')
+        "
+      />
+      <small class="hint" [id]="transferIds.date + '-hint'">
+        Sau ngày bắt đầu sở hữu của chủ sở hữu hiện tại và không sau ngày hôm
+        nay (theo giờ UTC).
+      </small>
+      <fp-ui-field-error
+        [fieldId]="transferIds.date"
+        [message]="transferDateError()"
+      />
+    </div>
+    @if (transferFailure(); as failure) {
+    <p class="transfer-error" role="alert">{{ failure.message }}</p>
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    } }
+    <div class="claim-actions">
+      <button
+        pButton
+        type="submit"
+        class="transfer-submit"
+        [disabled]="transfer().kind !== 'editing'"
+      >
+        <span pButtonLabel>Tiếp tục</span>
+      </button>
+      <button
+        pButton
+        type="button"
+        class="transfer-cancel"
+        [outlined]="true"
+        severity="secondary"
+        [disabled]="transfer().kind !== 'editing'"
+        (click)="cancelTransfer()"
+      >
+        <span pButtonLabel>Hủy</span>
+      </button>
+    </div>
+  </form>
+  } @else if (canTransfer()) {
+  <button
+    pButton
+    type="button"
+    class="transfer-open"
+    [outlined]="true"
+    (click)="openTransfer()"
+  >
+    <i class="pi pi-arrow-right-arrow-left" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>Chuyển nhượng quyền sở hữu</span>
+  </button>
+  } @else if (historyScanNotice(); as scan) {
+  <div class="history-scan" [attr.data-scan]="scan.kind">
+    @switch (scan.kind) { @case ('loading') {
+    <p role="status">Đang kiểm tra toàn bộ lịch sử sở hữu…</p>
+    } @case ('too-long') {
+    <p>
+      Lịch sử sở hữu có hơn {{ historyScanMaxRecords }} bản ghi nên không kiểm
+      tra hết được. Chưa thể yêu cầu chuyển nhượng tại đây.
+    </p>
+    } @default {
+    <p role="alert">
+      @if (scan.kind === 'inconsistent') { Lịch sử sở hữu đã thay đổi trong lúc
+      kiểm tra. } @else { Chưa kiểm tra được toàn bộ lịch sử sở hữu. } Chưa thể
+      yêu cầu chuyển nhượng cho đến khi kiểm tra xong.
+    </p>
+    @if (scan.kind === 'failed') {
+    <p class="history-scan-reason">{{ scan.failure.message }}</p>
+    @if (scan.failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    } }
+    <button
+      pButton
+      type="button"
+      size="small"
+      [outlined]="true"
+      (click)="retryHistoryScan()"
+    >
+      <i class="pi pi-refresh" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Kiểm tra lại</span>
+    </button>
+    } }
+  </div>
   }
 </section>
 
@@ -221,6 +412,7 @@
       <li
         class="record"
         [attr.data-status]="record.status"
+        [attr.data-claim-type]="record.claimTypeCode"
         [attr.data-ownership-id]="record.id"
       >
         <div class="record-head">
@@ -229,7 +421,11 @@
             [label]="record.statusLabel"
             [severity]="record.severity"
           />
-          <span class="claim-type">{{ record.claimType }}</span>
+          <span class="claim-type">
+            @if (record.claimTypeCode === 'TRANSFER') {
+            <i class="pi pi-arrow-right-arrow-left" aria-hidden="true"></i>
+            } {{ record.claimType }}
+          </span>
           @if (record.withdrawable) {
           <button
             pButton
@@ -318,5 +514,43 @@
   @if (failure.error.traceId; as traceId) {
   <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
   } }
+</fp-ui-confirm-dialog>
+} @if (transferDialog(); as dialog) {
+<fp-ui-confirm-dialog
+  [open]="true"
+  heading="Gửi yêu cầu chuyển nhượng?"
+  confirmLabel="Gửi yêu cầu"
+  cancelLabel="Quay lại"
+  [busy]="dialog.sending"
+  (confirmed)="confirmTransfer()"
+  (cancelled)="backToTransferForm()"
+>
+  <dl class="transfer-summary">
+    @if (dialog.vehicle; as vehicle) {
+    <div class="field">
+      <dt>Phương tiện</dt>
+      <dd>{{ vehicle }}</dd>
+    </div>
+    } @if (dialog.current; as current) {
+    <div class="field">
+      <dt>Chủ sở hữu hiện tại</dt>
+      <dd>
+        {{ current.type }} @if (current.id) { – <code>{{ current.id }}</code> }
+      </dd>
+    </div>
+    }
+    <div class="field">
+      <dt>Chủ sở hữu mới</dt>
+      <dd>{{ dialog.newType }} – <code>{{ dialog.newId }}</code></dd>
+    </div>
+    <div class="field">
+      <dt>Ngày chuyển nhượng</dt>
+      <dd>{{ dialog.date }}</dd>
+    </div>
+  </dl>
+  <p class="transfer-effect">
+    Yêu cầu sẽ chờ nền tảng xác minh; chủ sở hữu hiện tại không thay đổi cho đến
+    khi đó.
+  </p>
 </fp-ui-confirm-dialog>
 }

@@ -679,16 +679,80 @@ describe('VehiclesApi', () => {
         expect([wrong, both]).toHaveLength(2);
       });
 
+      it('sends explicit nulls as given: the other owner id and no document', () => {
+        const body: TransferVehicleOwnershipRequest = {
+          newOwnerType: 'USER',
+          newOwnerUserId: BUYER,
+          newOwnerOrganizationId: null,
+          transferDate: '2026-12-10',
+          supportingDocumentId: null,
+        };
+        api.transferOwnership(VEHICLE, body).subscribe();
+        const request = backend.expectOne(`${ownerships}/transfers`);
+        expect(request.request.body).toEqual(body);
+        request.flush(aVehicleOwnership({ claimType: 'TRANSFER' }), {
+          status: 201,
+          statusText: 'Created',
+        });
+      });
+
+      it('sends the transfer date as the DateOnly string it is given', () => {
+        const asDate: TransferVehicleOwnershipRequest = {
+          ...toUser,
+          // A DateOnly is a yyyy-MM-dd string, never a Date (which would
+          // serialize with a time and a time zone).
+          // @ts-expect-error: Date is not assignable to string.
+          transferDate: new Date(Date.UTC(2026, 11, 10)),
+        };
+        expect(asDate).toBeDefined();
+
+        api.transferOwnership(VEHICLE, toUser).subscribe();
+        const request = backend.expectOne(`${ownerships}/transfers`);
+        expect(JSON.stringify(request.request.body)).toBe(
+          `{"newOwnerType":"USER","newOwnerUserId":"${BUYER}","transferDate":"2026-12-10"}`,
+        );
+        request.flush(aVehicleOwnership({ claimType: 'TRANSFER' }), {
+          status: 201,
+          statusText: 'Created',
+        });
+      });
+
+      it('passes on a 400 model validation ProblemDetails unchanged, with its field errors', async () => {
+        const problem = {
+          type: 'https://tools.ietf.org/html/rfc9110#section-15.5.1',
+          title: 'One or more validation errors occurred.',
+          status: 400,
+          errors: { TransferDate: ['The TransferDate field is required.'] },
+          traceId: 't-own',
+        };
+        const result = firstValueFrom(
+          api.transferOwnership(VEHICLE, toUser),
+        ).catch((e: unknown) => e);
+        backend
+          .expectOne(`${ownerships}/transfers`)
+          .flush(problem, { status: 400, statusText: 'Bad Request' });
+        const error = await result;
+        expect((error as HttpErrorResponse).error).toEqual(problem);
+        const described = describeApiError(error);
+        expect(described.kind).toBe('validation');
+        expect(Object.keys(described.fieldErrors)).toEqual(['transferDate']);
+        backend.expectNone(() => true);
+      });
+
       it.each([
         [400, VehicleOwnershipErrorCodes.PartyTypeInvalid],
         [400, VehicleOwnershipErrorCodes.PartyNotFound],
+        [400, VehicleOwnershipErrorCodes.DocumentNotUsable],
         [403, 'Vehicle.Forbidden'],
         [404, 'Vehicle.NotFound'],
         [409, 'Vehicle.ConcurrentModification'],
+        [422, 'Vehicle.PartyNotActive'],
+        [422, 'Vehicle.Decommissioned'],
         [422, VehicleOwnershipErrorCodes.NotVerified],
+        [422, VehicleOwnershipErrorCodes.ClaimPending],
         [422, VehicleOwnershipErrorCodes.TransferToSameOwner],
         [422, VehicleOwnershipErrorCodes.PeriodsOverlap],
-        [422, 'Vehicle.Decommissioned'],
+        [422, VehicleOwnershipErrorCodes.StartInFuture],
       ])('passes on %s %s and never sends it again', async (status, code) => {
         expect(
           await failWith(
@@ -699,6 +763,21 @@ describe('VehiclesApi', () => {
           ),
         ).toMatchObject({ status, errorCode: code });
       });
+
+      it.each([500, 503])(
+        'never repeats a transfer after a %s',
+        async (status) => {
+          expect(
+            (
+              await failWith(
+                firstValueFrom(api.transferOwnership(VEHICLE, toUser)),
+                `${ownerships}/transfers`,
+                status,
+              )
+            ).status,
+          ).toBe(status);
+        },
+      );
 
       it('never repeats a transfer after a network failure', async () => {
         const result = firstValueFrom(

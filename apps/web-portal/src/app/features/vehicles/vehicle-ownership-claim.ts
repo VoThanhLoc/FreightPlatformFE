@@ -100,18 +100,24 @@ export const VEHICLE_OWNERSHIP_CLAIM_ERROR_MESSAGES: Readonly<
     'Giấy tờ chứng minh không dùng được cho yêu cầu này.',
 };
 
-/** The ownership changes this section sends: a claim, or a withdrawal. */
-export type VehicleOwnershipOperation = 'claim' | 'withdraw';
+/**
+ * The ownership changes this section sends: a claim, a withdrawal or a
+ * transfer request.
+ */
+export type VehicleOwnershipOperation = 'claim' | 'withdraw' | 'transfer';
 
 /**
  * How an ownership change the API answered (or may have) ended, for the
- * detail page: a claim (`POST …/ownerships`) or the withdrawal of a pending
- * record (`POST …/ownerships/{id}/withdraw`).
+ * detail page: a claim (`POST …/ownerships`), the withdrawal of a pending
+ * record (`POST …/ownerships/{id}/withdraw`) or a transfer request
+ * (`POST …/ownerships/transfers`).
  */
 export type VehicleOwnershipClaimOutcome =
   | { readonly kind: 'created'; readonly ownership: VehicleOwnership }
   /** The record the API returned, now `CANCELLED`. */
   | { readonly kind: 'withdrawn'; readonly ownership: VehicleOwnership }
+  /** The TRANSFER record the API created, PENDING_VERIFICATION. */
+  | { readonly kind: 'transferred'; readonly ownership: VehicleOwnership }
   /** The API refused it (400, 403, 404 record, 409, 422): nothing changed. */
   | {
       readonly kind: 'rejected';

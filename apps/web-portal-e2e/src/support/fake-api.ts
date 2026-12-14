@@ -540,6 +540,26 @@ const bindsToString = (value: unknown) =>
  *   becomes CANCELLED and stays in the history, the vehicle's ownership status
  *   is computed again (VERIFIED, else NOT_VERIFIED), and the record is
  *   answered 200. Paths are kept in `ownershipWithdrawRequests`.
+ * - requests an ownership transfer (`POST /api/vehicles/{id}/ownerships/transfers`)
+ *   like OwnershipHandler.TransferAsync and Vehicle.RequestOwnershipTransfer:
+ *   a bare 404 for an id that is not a GUID, 401, model binding of
+ *   TransferOwnershipRequest (400 `NewOwnerType` / `TransferDate` when missing,
+ *   `$.newOwnerUserId`, `$.newOwnerOrganizationId`, `$.supportingDocumentId`
+ *   when not GUIDs, `$.transferDate` when not a real date), 400
+ *   `Party.TypeInvalid` (not USER / ORGANIZATION with exactly its non-empty
+ *   id) before the vehicle is read, 404 `Vehicle.NotFound`, 403
+ *   `Vehicle.Forbidden`, 422 `Vehicle.PartyNotActive`, 400 `Party.NotFound`
+ *   (a user other than the signed-in one, `accounts` and
+ *   `activeTransferUsers`; an organization other than the ACTIVE ones given
+ *   and `activeTransferOrganizations`), 400 `Document.NotUsable` for any
+ *   document, then 422 `Vehicle.Decommissioned`, `Ownership.NotVerified`,
+ *   `Ownership.ClaimPending`, `Ownership.TransferToSameOwner`,
+ *   `Ownership.PeriodsOverlap` (on or before the verified ownership's start
+ *   date), `Ownership.StartInFuture` (after today in UTC), in the domain's
+ *   order; only then an `ownershipTransferFailures` entry. A TRANSFER record
+ *   of the new owner is added PENDING_VERIFICATION; the verified ownership and
+ *   the vehicle (still VERIFIED, same managing party) are left as they are;
+ *   answered 201. Bodies are kept in `ownershipTransferBodies`.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -755,9 +775,15 @@ export class FakeApi {
   readonly ownershipHistoryQueries: string[] = [];
   /** Vehicle ids of every `GET /api/vehicles/{id}/ownerships/current`, in order. */
   readonly ownershipCurrentRequests: string[] = [];
-  /** Failures for the next history reads, after the API's own checks. */
-  readonly ownershipHistoryFailures: { status: number; errorCode?: string }[] =
-    [];
+  /**
+   * Failures for the next history reads, after the API's own checks; with
+   * `pageSize`, only for a read asking that page size.
+   */
+  readonly ownershipHistoryFailures: {
+    status: number;
+    errorCode?: string;
+    pageSize?: number;
+  }[] = [];
   /** Failures for the next current-ownership reads, after its own checks. */
   readonly ownershipCurrentFailures: { status: number; errorCode?: string }[] =
     [];
@@ -773,6 +799,22 @@ export class FakeApi {
     errorCode?: string;
     applied?: boolean;
   }[] = [];
+  /** Bodies of every `POST …/ownerships/transfers`, in order. */
+  readonly ownershipTransferBodies: unknown[] = [];
+  /**
+   * Failures for transfers that pass every check, in order. With
+   * `applied: true` the transfer is created first (the answer is lost after
+   * the server committed).
+   */
+  readonly ownershipTransferFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** More existing, active users a transfer may name. */
+  readonly activeTransferUsers: string[] = [];
+  /** More existing, active organizations a transfer may name. */
+  readonly activeTransferOrganizations: string[] = [];
   /** Paths of every `POST …/ownerships/{ownershipId}/withdraw`, in order. */
   readonly ownershipWithdrawRequests: string[] = [];
   /**
@@ -883,6 +925,12 @@ export class FakeApi {
     }
     if (ownerships && !ownerships[2] && request.method() === 'POST') {
       return this.claimOwnership(route, decodeURIComponent(ownerships[1]));
+    }
+    const transfers = /^\/api\/vehicles\/([^/]+)\/ownerships\/transfers$/.exec(
+      path,
+    );
+    if (transfers && request.method() === 'POST') {
+      return this.transferOwnership(route, decodeURIComponent(transfers[1]));
     }
     const withdraw =
       /^\/api\/vehicles\/([^/]+)\/ownerships\/([^/]+)\/withdraw$/.exec(path);
@@ -1834,6 +1882,160 @@ export class FakeApi {
   }
 
   /**
+   * What a platform operator's verification does (no portal route; the
+   * admin app): like Vehicle.VerifyOwnership, refused on a decommissioned
+   * vehicle, for a record not on it or not pending; a pending TRANSFER ends
+   * the verified ownership the day before it starts (ENDED, with its end
+   * date), then the record becomes VERIFIED and the vehicle reads VERIFIED.
+   * `Vehicle.ManagingParty` is the verified owner, so a verified transfer
+   * moves the vehicle to the new owner: the users who managed it through
+   * the previous owner lose their MANAGER relation (an OPERATOR relation
+   * stays), and the new owner (the user, or the members of the organization
+   * the fake knows) gets it. Test setup only: throws on what the API would
+   * refuse.
+   */
+  verifyOwnership(vehicleId: string, ownershipId: string, byUserId: string) {
+    const records = this.ownershipsOf(vehicleId);
+    const index = records.findIndex((o) => o.id === ownershipId);
+    const claim = records[index];
+    if (this.vehicleDetails[vehicleId]?.status === 'DECOMMISSIONED') {
+      throw new Error('Vehicle.Decommissioned');
+    }
+    if (!claim) {
+      throw new Error('Ownership.NotFound');
+    }
+    if (claim.status !== 'PENDING_VERIFICATION') {
+      throw new Error('Ownership.NotPending');
+    }
+    const now = new Date().toISOString();
+    const verified = records.findIndex((o) => o.status === 'VERIFIED');
+    if (verified >= 0) {
+      if (claim.claimType !== 'TRANSFER') {
+        throw new Error('Ownership.AlreadyVerified');
+      }
+      const lastDay = new Date(`${claim.ownershipStartDate}T00:00:00Z`);
+      lastDay.setUTCDate(lastDay.getUTCDate() - 1);
+      records[verified] = {
+        ...records[verified],
+        status: 'ENDED',
+        ownershipEndDate: lastDay.toISOString().slice(0, 10),
+        updatedAt: now,
+      };
+    } else if (claim.claimType === 'TRANSFER') {
+      throw new Error('Ownership.NotVerified');
+    }
+    records[index] = {
+      ...claim,
+      status: 'VERIFIED',
+      verifiedAt: now,
+      verifiedByUserId: byUserId,
+      updatedAt: now,
+    };
+    this.setOwnershipStatus(vehicleId, 'VERIFIED', now);
+    if (verified >= 0) {
+      this.moveManagement(vehicleId, records[index]);
+    }
+  }
+
+  /** The vehicle's MANAGER relations follow its verified owner. */
+  private moveManagement(vehicleId: string, owner: VehicleOwnership) {
+    const id = vehicleId.toLowerCase();
+    const managesThrough = (userId: string) =>
+      owner.ownerType === 'USER'
+        ? owner.ownerUserId === userId
+        : (userId === this.user.id
+            ? this.organizations
+            : (this.organizationsByUser[userId] ?? [])
+          ).some((o) => o.id === owner.ownerOrganizationId);
+    const summary = Object.values(this.vehiclesByUser)
+      .flat()
+      .find((v) => v.id.toLowerCase() === id);
+    const userIds = new Set([
+      ...Object.keys(this.vehiclesByUser),
+      ...Object.keys(this.organizationsByUser),
+      this.user.id,
+      ...(owner.ownerUserId ? [owner.ownerUserId] : []),
+    ]);
+    for (const userId of userIds) {
+      const rows = (this.vehiclesByUser[userId] ?? []).filter(
+        (v) =>
+          v.id.toLowerCase() !== id ||
+          v.relation !== 'MANAGER' ||
+          managesThrough(userId),
+      );
+      if (
+        summary &&
+        managesThrough(userId) &&
+        !rows.some((v) => v.id.toLowerCase() === id)
+      ) {
+        rows.push({ ...summary, relation: 'MANAGER' });
+      }
+      this.vehiclesByUser[userId] = rows;
+    }
+  }
+
+  /**
+   * What a platform operator's rejection does: like Vehicle.RejectOwnership,
+   * refused on a decommissioned vehicle, for a record not on it or not
+   * pending, or without a reason; the pending record becomes REJECTED with
+   * the reason; any verified owner (and so the managing party) stays. Test
+   * setup only.
+   */
+  rejectOwnership(
+    vehicleId: string,
+    ownershipId: string,
+    byUserId: string,
+    reason: string,
+  ) {
+    const records = this.ownershipsOf(vehicleId);
+    const index = records.findIndex((o) => o.id === ownershipId);
+    if (this.vehicleDetails[vehicleId]?.status === 'DECOMMISSIONED') {
+      throw new Error('Vehicle.Decommissioned');
+    }
+    if (index < 0) {
+      throw new Error('Ownership.NotFound');
+    }
+    if (records[index].status !== 'PENDING_VERIFICATION') {
+      throw new Error('Ownership.NotPending');
+    }
+    // Reason.Require: required, at most RejectionReasonMaxLength (500).
+    if (!reason.trim() || reason.trim().length > 500) {
+      throw new Error('Ownership.RejectionReasonInvalid');
+    }
+    const now = new Date().toISOString();
+    records[index] = {
+      ...records[index],
+      status: 'REJECTED',
+      verifiedAt: now,
+      verifiedByUserId: byUserId,
+      rejectionReason: reason,
+      updatedAt: now,
+    };
+    this.setOwnershipStatus(
+      vehicleId,
+      records.some((o) => o.status === 'VERIFIED')
+        ? 'VERIFIED'
+        : 'NOT_VERIFIED',
+      now,
+    );
+  }
+
+  private setOwnershipStatus(
+    vehicleId: string,
+    ownershipStatus: Vehicle['ownershipStatus'],
+    now: string,
+  ) {
+    const detail = this.vehicleDetails[vehicleId];
+    if (detail) {
+      this.vehicleDetails[vehicleId] = {
+        ...detail,
+        ownershipStatus,
+        updatedAt: now,
+      };
+    }
+  }
+
+  /**
    * The ownership records of a vehicle (the stored array, so changes stick);
    * made from its ownership status on first use (see the class comment).
    */
@@ -1940,8 +2142,11 @@ export class FakeApi {
     ) {
       return problem(route, 403, 'Vehicle.Forbidden');
     }
-    const failure = this.ownershipHistoryFailures.shift();
-    if (failure) {
+    const failed = this.ownershipHistoryFailures.findIndex(
+      (f) => f.pageSize === undefined || f.pageSize === pageSize,
+    );
+    if (failed >= 0) {
+      const [failure] = this.ownershipHistoryFailures.splice(failed, 1);
       return problem(route, failure.status, failure.errorCode);
     }
     const size = pageSize ?? 20;
@@ -2075,6 +2280,180 @@ export class FakeApi {
       return problem(route, failure.status, failure.errorCode);
     }
     return route.fulfill({ status: 201, json: claim });
+  }
+
+  /** Like OwnershipHandler.TransferAsync (see the class comment). */
+  private transferOwnership(route: Route, vehicleId: string) {
+    const request = route.request();
+    let parsed: unknown;
+    try {
+      parsed = request.postDataJSON();
+    } catch {
+      parsed = undefined;
+    }
+    this.ownershipTransferBodies.push(parsed);
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const caller = this.ownerOf(request.headers()['authorization']);
+    if (!caller) {
+      return route.fulfill({ status: 401 });
+    }
+    // [ApiController] model validation of TransferOwnershipRequest.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return modelErrors(route, ['request']);
+    }
+    const body = parsed as Record<string, unknown>;
+    const invalid: string[] = [];
+    const type = body['newOwnerType'];
+    if (type === undefined || type === null || type === '') {
+      invalid.push('NewOwnerType');
+    } else if (typeof type !== 'string') {
+      invalid.push('$.newOwnerType');
+    } else if (type.length > 40) {
+      invalid.push('NewOwnerType');
+    }
+    const guidOrNull = (key: string) => {
+      const value = body[key];
+      if (
+        !(value === undefined || value === null) &&
+        !(typeof value === 'string' && GUID.test(value))
+      ) {
+        invalid.push(`$.${key}`);
+      }
+      return typeof value === 'string' ? value : null;
+    };
+    const userId = guidOrNull('newOwnerUserId');
+    const organizationId = guidOrNull('newOwnerOrganizationId');
+    const date = body['transferDate'];
+    if (date === undefined || date === null) {
+      invalid.push('TransferDate');
+    } else if (typeof date !== 'string' || !isIsoDate(date)) {
+      invalid.push('$.transferDate');
+    }
+    const documentId = guidOrNull('supportingDocumentId');
+    if (invalid.length) {
+      return modelErrors(route, invalid);
+    }
+    const transferDate = date as string;
+
+    // VehicleInput.ParseParty, before the vehicle is read.
+    const empty = '00000000-0000-0000-0000-000000000000';
+    const ownerType = String(type).trim().toUpperCase(); // EnumCode.TryParse
+    const newOwner =
+      ownerType === 'USER' && userId && userId !== empty && !organizationId
+        ? { type: 'USER' as const, id: userId.toLowerCase() }
+        : ownerType === 'ORGANIZATION' &&
+            organizationId &&
+            organizationId !== empty &&
+            !userId
+          ? { type: 'ORGANIZATION' as const, id: organizationId.toLowerCase() }
+          : null;
+    if (!newOwner) {
+      return problem(route, 400, 'Party.TypeInvalid');
+    }
+
+    // VehicleLoader.ForManagerChangeAsync(OWNERSHIP.MANAGE).
+    const access = this.vehicleAccessOf(caller, vehicleId);
+    if (!access) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const { summary, permissions } = access;
+    if (
+      summary.relation !== 'MANAGER' ||
+      !permissions.includes('VEHICLES.OWNERSHIP.MANAGE')
+    ) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    const id = summary.id.toLowerCase();
+    if (this.inactiveManagerVehicles.some((v) => v.toLowerCase() === id)) {
+      return problem(route, 422, 'Vehicle.PartyNotActive');
+    }
+    // PartyDirectory.ExistsAndActiveAsync.
+    const users = [
+      this.user.id,
+      ...Object.values(this.accounts).map((a) => a.id),
+      ...this.activeTransferUsers,
+    ];
+    const organizations = [
+      ...this.organizations,
+      ...Object.values(this.organizationsByUser).flat(),
+    ]
+      .filter((o) => o.status === 'ACTIVE')
+      .map((o) => o.id)
+      .concat(this.activeTransferOrganizations);
+    if (
+      !(newOwner.type === 'USER' ? users : organizations).some(
+        (known) => known.toLowerCase() === newOwner.id,
+      )
+    ) {
+      return problem(route, 400, 'Party.NotFound');
+    }
+    // VehicleInput.CheckDocumentAsync: the fake keeps no documents.
+    if (documentId) {
+      return problem(route, 400, 'Document.NotUsable');
+    }
+    // Vehicle.RequestOwnershipTransfer, in its order.
+    const vehicle = this.vehicleDetails[summary.id] ?? aVehicle(summary);
+    if (vehicle.status === 'DECOMMISSIONED') {
+      return problem(route, 422, 'Vehicle.Decommissioned');
+    }
+    const records = this.ownershipsOf(summary.id);
+    const current = records.find((o) => o.status === 'VERIFIED');
+    if (!current) {
+      return problem(route, 422, 'Ownership.NotVerified');
+    }
+    if (records.some((o) => o.status === 'PENDING_VERIFICATION')) {
+      return problem(route, 422, 'Ownership.ClaimPending');
+    }
+    const currentId =
+      current.ownerType === 'USER'
+        ? current.ownerUserId
+        : current.ownerOrganizationId;
+    if (
+      current.ownerType === newOwner.type &&
+      currentId?.toLowerCase() === newOwner.id
+    ) {
+      return problem(route, 422, 'Ownership.TransferToSameOwner');
+    }
+    if (transferDate <= current.ownershipStartDate) {
+      return problem(route, 422, 'Ownership.PeriodsOverlap');
+    }
+    if (transferDate > new Date().toISOString().slice(0, 10)) {
+      return problem(route, 422, 'Ownership.StartInFuture');
+    }
+
+    const failure = this.ownershipTransferFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const now = new Date().toISOString();
+    const transfer: VehicleOwnership = {
+      id: `${vehicle.id.slice(0, 24)}${String(records.length + 1).padStart(12, 'd')}`,
+      vehicleId: vehicle.id,
+      ownerType: newOwner.type,
+      ownerUserId: newOwner.type === 'USER' ? newOwner.id : null,
+      ownerOrganizationId:
+        newOwner.type === 'ORGANIZATION' ? newOwner.id : null,
+      claimType: 'TRANSFER',
+      ownershipStartDate: transferDate,
+      ownershipEndDate: null,
+      status: 'PENDING_VERIFICATION',
+      supportingDocumentId: null,
+      requestedByUserId: caller,
+      verifiedAt: null,
+      verifiedByUserId: null,
+      rejectionReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    records.push(transfer);
+    // The vehicle stays VERIFIED and managed as before until verification.
+    this.vehicleDetails[summary.id] = { ...vehicle, updatedAt: now };
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ status: 201, json: transfer });
   }
 
   /** Like OwnershipHandler.WithdrawAsync (see the class comment). */

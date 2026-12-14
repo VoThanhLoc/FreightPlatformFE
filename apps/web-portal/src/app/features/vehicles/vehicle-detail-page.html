@@ -153,6 +153,8 @@
     [(historyPage)]="ownershipHistoryPage"
     [claimAllowed]="canClaimOwnership()"
     [withdrawAllowed]="canWithdrawOwnership()"
+    [transferAllowed]="canTransferOwnership()"
+    [vehicleLabel]="vehicle.licensePlate"
     [claimNotice]="ownershipClaimNotice()"
     (claimSettled)="ownershipClaimSettled($event)"
     (claimBusy)="ownershipClaimBusyChanged($event)"
