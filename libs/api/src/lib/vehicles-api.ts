@@ -3,11 +3,16 @@ import { inject, Injectable } from '@angular/core';
 import {
   ChangeVehicleStatusRequest,
   ClaimVehicleOwnershipRequest,
+  CreateVehicleAgreementRequest,
+  MyVehicleAgreementListQuery,
   PagedResult,
   RegisterVehicleRequest,
+  TerminateVehicleAgreementRequest,
   TransferVehicleOwnershipRequest,
   UpdateVehicleRequest,
   Vehicle,
+  VehicleAgreement,
+  VehicleAgreementListQuery,
   VehicleListQuery,
   VehicleMasterData,
   VehicleOwnership,
@@ -20,7 +25,8 @@ import { query, segment } from './http-params';
 
 /**
  * Endpoints of the Vehicles module of FreightPlatformBE
- * (`VehicleTypesController`, `VehiclesController`).
+ * (`VehicleTypesController`, `VehiclesController`, `VehicleOwnershipsController`,
+ * `VehicleOperatingAgreementsController`).
  *
  * Every method returns a cold Observable: nothing is requested until it is
  * subscribed. The API decides access from the caller's relation to each
@@ -187,6 +193,123 @@ export class VehiclesApi {
       `${this.ownershipsUrl(vehicleId)}/${segment(ownershipId)}/withdraw`,
       null,
     );
+  }
+
+  /**
+   * `POST /api/vehicles/{vehicleId}/operating-agreements`: the verified owner
+   * grants an operating right (`VEHICLES.AGREEMENT.MANAGE` in the active
+   * managing party); 201 with the agreement as a `DRAFT`. The body is sent
+   * as given: an `OWNER_OPERATED` request has no operator fields. Not
+   * idempotent: never repeat it automatically when the outcome is unknown.
+   */
+  createAgreement(
+    vehicleId: string,
+    request: CreateVehicleAgreementRequest,
+  ): Observable<VehicleAgreement> {
+    return this.http.post<VehicleAgreement>(
+      this.agreementsUrl(vehicleId),
+      request,
+    );
+  }
+
+  /**
+   * `GET /api/vehicles/{vehicleId}/operating-agreements`: every agreement of
+   * the vehicle for the managing party, only its own for an operator (403
+   * `Vehicle.Forbidden` / 404 `Vehicle.NotFound` when there is none to
+   * see); newest first, statuses as of today.
+   */
+  listAgreements(
+    vehicleId: string,
+    filter: VehicleAgreementListQuery = {},
+  ): Observable<PagedResult<VehicleAgreement>> {
+    return this.http.get<PagedResult<VehicleAgreement>>(
+      this.agreementsUrl(vehicleId),
+      {
+        params: query({
+          status: filter.status,
+          page: filter.page,
+          pageSize: filter.pageSize,
+        }),
+      },
+    );
+  }
+
+  /**
+   * `GET /api/vehicles/{vehicleId}/operating-agreements/{agreementId}`: one
+   * agreement, for the managing party or a party of the agreement
+   * (`VEHICLES.AGREEMENT.READ`).
+   */
+  getAgreement(
+    vehicleId: string,
+    agreementId: string,
+  ): Observable<VehicleAgreement> {
+    return this.http.get<VehicleAgreement>(
+      `${this.agreementsUrl(vehicleId)}/${segment(agreementId)}`,
+    );
+  }
+
+  /**
+   * `POST …/operating-agreements/{agreementId}/submit` (no body): submits a
+   * draft for platform verification (`VEHICLES.AGREEMENT.MANAGE` in the
+   * managing party); 200 with the agreement, `PENDING_VERIFICATION`. The
+   * API checks conflicts and the end date again here.
+   */
+  submitAgreement(
+    vehicleId: string,
+    agreementId: string,
+  ): Observable<VehicleAgreement> {
+    return this.http.post<VehicleAgreement>(
+      `${this.agreementsUrl(vehicleId)}/${segment(agreementId)}/submit`,
+      null,
+    );
+  }
+
+  /**
+   * `POST …/operating-agreements/{agreementId}/terminate`: ends a draft,
+   * pending or active agreement; 200 with it, `TERMINATED` (the record is
+   * kept). Allowed to the managing party, or to the agreement's owner or
+   * operator party with `VEHICLES.AGREEMENT.MANAGE` there: decided per
+   * agreement by the API, never listed in `Vehicle.permissions`. The body
+   * is required: `{}` without a reason. Never repeat it automatically when
+   * the outcome is unknown.
+   */
+  terminateAgreement(
+    vehicleId: string,
+    agreementId: string,
+    request: TerminateVehicleAgreementRequest = {},
+  ): Observable<VehicleAgreement> {
+    return this.http.post<VehicleAgreement>(
+      `${this.agreementsUrl(vehicleId)}/${segment(agreementId)}/terminate`,
+      request,
+    );
+  }
+
+  /**
+   * `GET /api/vehicle-operating-agreements`: agreements across vehicles that
+   * the caller, or an organization where they hold
+   * `VEHICLES.AGREEMENT.READ`, granted (`OWNER`) or holds (`OPERATOR`);
+   * both when `role` is left out. Items carry `vehicleCode` and
+   * `licensePlate`. The way in for a party that cannot open the vehicle
+   * itself (an operator outside its dates, a previous owner).
+   */
+  listMyAgreements(
+    filter: MyVehicleAgreementListQuery = {},
+  ): Observable<PagedResult<VehicleAgreement>> {
+    return this.http.get<PagedResult<VehicleAgreement>>(
+      this.url('/api/vehicle-operating-agreements'),
+      {
+        params: query({
+          role: filter.role,
+          status: filter.status,
+          page: filter.page,
+          pageSize: filter.pageSize,
+        }),
+      },
+    );
+  }
+
+  private agreementsUrl(vehicleId: string): string {
+    return this.url(`/api/vehicles/${segment(vehicleId)}/operating-agreements`);
   }
 
   private ownershipsUrl(vehicleId: string): string {

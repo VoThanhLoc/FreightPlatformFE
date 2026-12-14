@@ -359,17 +359,28 @@ export const VehicleOwnershipErrorCodes = {
 // ---- Operating agreements ----------------------------------------------------
 
 /** `AgreementType` codes. Every type except `SERVICE_CONTRACT` is exclusive. */
-export type VehicleAgreementType =
-  'OWNER_OPERATED' | 'LEASE' | 'AFFILIATION' | 'SERVICE_CONTRACT';
+export const VehicleAgreementTypes = [
+  'OWNER_OPERATED',
+  'LEASE',
+  'AFFILIATION',
+  'SERVICE_CONTRACT',
+] as const;
+export type VehicleAgreementType = (typeof VehicleAgreementTypes)[number];
 
-/** `AgreementStatus` codes. */
-export type VehicleAgreementStatus =
-  | 'DRAFT'
-  | 'PENDING_VERIFICATION'
-  | 'ACTIVE'
-  | 'EXPIRED'
-  | 'TERMINATED'
-  | 'REJECTED';
+/**
+ * `AgreementStatus` codes, in lifecycle order. `DRAFT` → `PENDING_VERIFICATION`
+ * → `ACTIVE` or `REJECTED`; `ACTIVE` → `EXPIRED` after its end date; a draft,
+ * pending or active agreement can be `TERMINATED`.
+ */
+export const VehicleAgreementStatuses = [
+  'DRAFT',
+  'PENDING_VERIFICATION',
+  'ACTIVE',
+  'EXPIRED',
+  'TERMINATED',
+  'REJECTED',
+] as const;
+export type VehicleAgreementStatus = (typeof VehicleAgreementStatuses)[number];
 
 /** `AgreementDto`. */
 export interface VehicleAgreement {
@@ -402,7 +413,146 @@ export interface VehicleAgreement {
   readonly vehicleCode: string | null;
   /** Set in cross-vehicle listings only. */
   readonly licensePlate: string | null;
+  /**
+   * Whether the **current caller** may terminate this agreement now, computed
+   * by the API for each response (`AgreementDto.CanTerminate`). The only
+   * source for offering the action: never derived from roles, statuses or
+   * `Vehicle.permissions`. Informational: the terminate endpoint checks again.
+   */
+  readonly canTerminate: boolean;
 }
+
+/**
+ * The `role` filter of `GET /api/vehicle-operating-agreements`: agreements the
+ * caller (or an organization of theirs) granted as `OWNER` or holds as
+ * `OPERATOR`. Any other value: 400 `Agreement.RoleInvalid`.
+ */
+export type VehicleAgreementRole = 'OWNER' | 'OPERATOR';
+
+/**
+ * `GET /api/vehicles/{id}/operating-agreements`: `status` filters on the
+ * status as of today (any other code: 400 `Agreement.StatusInvalid`); paging
+ * as `PageRequest` (page 1–100000, default 1; pageSize 1–100, default 20;
+ * otherwise 400 `Paging.Invalid`). Newest first (start date, then created).
+ * The managing party sees every agreement; an operator only its own.
+ */
+export interface VehicleAgreementListQuery {
+  readonly status?: VehicleAgreementStatus;
+  readonly page?: number;
+  readonly pageSize?: number;
+}
+
+/**
+ * `GET /api/vehicle-operating-agreements`: the agreements across vehicles that
+ * the caller, or an organization where they hold `VEHICLES.AGREEMENT.READ`,
+ * granted or holds (both roles when `role` is left out). Its items carry
+ * `vehicleCode` and `licensePlate`. Same `status` and paging rules as
+ * {@link VehicleAgreementListQuery}.
+ */
+export interface MyVehicleAgreementListQuery extends VehicleAgreementListQuery {
+  readonly role?: VehicleAgreementRole;
+}
+
+interface CreateVehicleAgreementFields {
+  /** `DateOnly` (`yyyy-MM-dd`), required: not before the owner's ownership started. */
+  readonly startDate: string;
+  /** `DateOnly`, not before `startDate`; none: open-ended. */
+  readonly endDate?: string | null;
+  /** An `OPERATING_AGREEMENT` document of this vehicle; otherwise 400 `Document.NotUsable`. */
+  readonly agreementDocumentId?: string | null;
+}
+
+/**
+ * `CreateOperatingAgreementRequest`
+ * (`POST /api/vehicles/{id}/operating-agreements`): the vehicle's verified
+ * owner grants an operating right, created as a `DRAFT`. The owner side is
+ * never sent: the API takes the verified owner.
+ *
+ * - `OWNER_OPERATED`: no operator fields at all (the operator is the owner);
+ *   they cannot be given here, not even as `null`.
+ * - Any other type: `operatorType` with exactly its id, of an existing,
+ *   active user or organization other than the owner (400
+ *   `Party.TypeInvalid` / `Party.NotFound`, 422 `Agreement.OperatorInvalid`).
+ */
+export type CreateVehicleAgreementRequest =
+  | (CreateVehicleAgreementFields & {
+      readonly agreementType: 'OWNER_OPERATED';
+      readonly operatorType?: never;
+      readonly operatorUserId?: never;
+      readonly operatorOrganizationId?: never;
+    })
+  | (CreateVehicleAgreementFields & {
+      readonly agreementType: Exclude<VehicleAgreementType, 'OWNER_OPERATED'>;
+      readonly operatorType: 'USER';
+      readonly operatorUserId: string;
+      readonly operatorOrganizationId?: null;
+    })
+  | (CreateVehicleAgreementFields & {
+      readonly agreementType: Exclude<VehicleAgreementType, 'OWNER_OPERATED'>;
+      readonly operatorType: 'ORGANIZATION';
+      readonly operatorOrganizationId: string;
+      readonly operatorUserId?: null;
+    });
+
+/** Most characters of a termination (or rejection) reason (`ReasonMaxLength`). */
+export const VEHICLE_AGREEMENT_REASON_MAX_LENGTH = 500;
+
+/**
+ * `ReasonRequest` of `POST …/operating-agreements/{id}/terminate`: an optional
+ * reason of at most {@link VEHICLE_AGREEMENT_REASON_MAX_LENGTH} characters.
+ * The body itself is required: send `{}` without a reason.
+ */
+export interface TerminateVehicleAgreementRequest {
+  readonly reason?: string | null;
+}
+
+/**
+ * The `errorCode`s of the operating-agreement endpoints (VehicleErrors and the
+ * Vehicle / VehicleOperatingAgreement domain rules of FreightPlatformBE),
+ * with the party, document and paging codes they answer. The shared vehicle
+ * codes (`Vehicle.NotFound`, `Vehicle.Forbidden`, `Vehicle.PartyNotActive`,
+ * `Vehicle.Decommissioned`, `Vehicle.ConcurrentModification`) apply too.
+ */
+export const VehicleAgreementErrorCodes = {
+  /** 400: not OWNER_OPERATED, LEASE, AFFILIATION or SERVICE_CONTRACT. */
+  TypeInvalid: 'Agreement.TypeInvalid',
+  /** 400: an unknown `status` filter. */
+  StatusInvalid: 'Agreement.StatusInvalid',
+  /** 400: a `role` filter other than OWNER or OPERATOR. */
+  RoleInvalid: 'Agreement.RoleInvalid',
+  /** 404: no such agreement on this vehicle. */
+  NotFound: 'Agreement.NotFound',
+  /** 400: `operatorType` is not USER / ORGANIZATION with exactly its id. */
+  PartyTypeInvalid: 'Party.TypeInvalid',
+  /** 400: the operator is not an existing, active user or organization. */
+  PartyNotFound: 'Party.NotFound',
+  /** 400: the agreement document cannot be used. */
+  DocumentNotUsable: 'Document.NotUsable',
+  /** 400: page or pageSize out of range. */
+  PagingInvalid: 'Paging.Invalid',
+  /** 422: the vehicle has no verified owner to grant the agreement. */
+  OwnershipNotVerified: 'Agreement.OwnershipNotVerified',
+  /** 422: OWNER_OPERATED not naming the owner, or another type naming it. */
+  OperatorInvalid: 'Agreement.OperatorInvalid',
+  /** 422: the end date is before the start date. */
+  DatesInvalid: 'Agreement.DatesInvalid',
+  /** 422: the start date is before the owner's ownership started. */
+  StartsBeforeOwnership: 'Agreement.StartsBeforeOwnership',
+  /** 422: submitting an agreement that is not a draft. */
+  NotDraft: 'Agreement.NotDraft',
+  /** 422: the agreement's end date has passed. */
+  AlreadyEnded: 'Agreement.AlreadyEnded',
+  /** 422: an active agreement grants incompatible rights for an overlapping period. */
+  Conflict: 'Agreement.Conflict',
+  /** 422: verifying or rejecting an agreement that is not pending. */
+  NotPending: 'Agreement.NotPending',
+  /** 422: the verified owner is no longer the party that granted it. */
+  OwnerChanged: 'Agreement.OwnerChanged',
+  /** 422: terminating an agreement that is not a draft, pending or active. */
+  NotTerminable: 'Agreement.NotTerminable',
+  /** 422: a reason longer than 500 characters (or a missing rejection reason). */
+  ReasonInvalid: 'Agreement.ReasonInvalid',
+} as const;
 
 // ---- Inspections -------------------------------------------------------------
 

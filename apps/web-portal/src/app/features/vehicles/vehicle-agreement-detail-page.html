@@ -1,0 +1,162 @@
+<fp-ui-page-container [heading]="heading()">
+  <a
+    pButton
+    pageActions
+    [routerLink]="vehicleLink"
+    [queryParams]="backQueryParams"
+    [state]="backState"
+    [text]="true"
+    class="back"
+  >
+    <i class="pi pi-arrow-left" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>Về hợp đồng của phương tiện</span>
+  </a>
+  @switch (state().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải hợp đồng khai thác…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-search"
+    heading="Không tìm thấy hợp đồng khai thác"
+    message="Hợp đồng không tồn tại hoặc bạn không có quyền truy cập."
+  />
+  } @case ('forbidden') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không có quyền xem hợp đồng khai thác"
+    message="Bạn không có quyền xem hợp đồng khai thác này."
+  />
+  } @case ('failed') { @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được hợp đồng khai thác"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } } @case ('loaded') { @if (view(); as view) {
+  <div class="summary">
+    <fp-ui-status-tag
+      [status]="view.agreement.status"
+      [label]="view.summary.status"
+      [severity]="view.summary.severity"
+    />
+    <p
+      class="termination"
+      [attr.data-can-terminate]="view.agreement.canTerminate"
+    >
+      <i
+        [class]="view.agreement.canTerminate ? 'pi pi-check-circle' : 'pi pi-minus-circle'"
+        aria-hidden="true"
+      ></i>
+      {{ view.agreement.canTerminate ? 'Bạn được phép chấm dứt hợp đồng này.' :
+      'Bạn không thể chấm dứt hợp đồng này.' }}
+    </p>
+    @if (canSubmit()) {
+    <button
+      pButton
+      type="button"
+      class="submit-agreement"
+      [loading]="submitBusy()"
+      [disabled]="submitBusy()"
+      (click)="askSubmit()"
+    >
+      <i class="pi pi-send" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Gửi xác minh</span>
+    </button>
+    }
+  </div>
+
+  @if (submit().kind === 'checking') {
+  <p class="notice" role="status" data-notice="checking">
+    Không nhận được phản hồi khi gửi. Đang đọc lại hợp đồng…
+  </p>
+  } @if (notice(); as notice) { @switch (notice.kind) { @case ('submitted') {
+  <p class="notice success" role="status" data-notice="submitted">
+    <i class="pi pi-check-circle" aria-hidden="true"></i>
+    {{ notice.kind === 'submitted' && notice.checked ? 'Không nhận được phản
+    hồi, nhưng hợp đồng đã được gửi để xác minh (đã đọc lại hợp đồng).' : 'Đã
+    gửi hợp đồng để quản trị viên nền tảng xác minh.' }}
+  </p>
+  } @case ('refused') { @if (notice.kind === 'refused') {
+  <div class="notice failure" role="alert" data-notice="refused">
+    <p>{{ notice.message }}</p>
+    @if (notice.traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ notice.traceId }}</code></p>
+    }
+  </div>
+  } } @case ('still-draft') { @if (notice.kind === 'still-draft') {
+  <div class="notice failure" role="alert" data-notice="still-draft">
+    <p>
+      Không nhận được phản hồi khi gửi. Theo lần đọc lại mới nhất, hợp đồng vẫn
+      là bản nháp nên chưa được gửi. Yêu cầu không được gửi lại tự động; bạn có
+      thể gửi lại khi đã sẵn sàng.
+    </p>
+    @if (notice.traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ notice.traceId }}</code></p>
+    }
+  </div>
+  } } @case ('unknown') { @if (notice.kind === 'unknown') {
+  <div class="notice failure" role="alert" data-notice="unknown">
+    <p>
+      Không nhận được phản hồi khi gửi và chưa đọc lại được hợp đồng ({{
+      notice.message }}). Hợp đồng có thể đã được gửi: hãy kiểm tra lại trước
+      khi gửi lần nữa.
+    </p>
+    @if (notice.traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ notice.traceId }}</code></p>
+    }
+    <button
+      pButton
+      type="button"
+      size="small"
+      [outlined]="true"
+      (click)="checkAgain()"
+    >
+      <i class="pi pi-refresh" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Kiểm tra lại</span>
+    </button>
+  </div>
+  } } } }
+
+  <div class="sections">
+    @for (section of view.sections; track section.id) {
+    <section
+      class="card"
+      [attr.data-section]="section.id"
+      [attr.aria-labelledby]="'fp-agreement-' + section.id"
+    >
+      <h2 [id]="'fp-agreement-' + section.id">{{ section.title }}</h2>
+      <dl class="fields">
+        @for (field of section.fields; track field.label) {
+        <div class="field">
+          <dt>{{ field.label }}</dt>
+          <dd>
+            @if (field.value === null) {
+            <span class="empty">Không có</span>
+            } @else if (field.code) {
+            <code>{{ field.value }}</code>
+            } @else { {{ field.value }} }
+          </dd>
+        </div>
+        }
+      </dl>
+    </section>
+    }
+  </div>
+  } } }
+</fp-ui-page-container>
+@if (submit().kind === 'confirming' || submit().kind === 'sending') {
+<fp-ui-confirm-dialog
+  [open]="true"
+  heading="Gửi hợp đồng để xác minh?"
+  message="Sau khi gửi, bản nháp chuyển sang chờ xác minh và không thể gửi lại. Quản trị viên nền tảng sẽ xác minh hoặc từ chối hợp đồng."
+  confirmLabel="Gửi xác minh"
+  cancelLabel="Hủy"
+  [busy]="submit().kind === 'sending'"
+  (confirmed)="confirmSubmit()"
+  (cancelled)="cancelSubmitDialog()"
+/>
+}

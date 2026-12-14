@@ -1,0 +1,174 @@
+<section
+  class="card"
+  data-section="operating-agreements"
+  aria-labelledby="fp-vehicle-agreements"
+>
+  <h2 id="fp-vehicle-agreements">Hợp đồng khai thác</h2>
+  <p class="intro">
+    Các bên được phép khai thác phương tiện này. Bên vận hành và chủ xe được
+    hiển thị theo mã; danh sách gồm những hợp đồng bạn được xem.
+  </p>
+
+  <div class="filters">
+    <label class="filter" for="fp-agreement-status">
+      <span>Trạng thái</span>
+      <select
+        id="fp-agreement-status"
+        class="p-inputtext"
+        (change)="changeStatus($event)"
+      >
+        <option value="" [selected]="!query().status">Tất cả</option>
+        @for (option of statusOptions; track option.value) {
+        <option
+          [value]="option.value"
+          [selected]="option.value === query().status"
+        >
+          {{ option.label }}
+        </option>
+        }
+      </select>
+    </label>
+  </div>
+
+  @switch (state().kind) { @case ('forbidden') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không có quyền xem hợp đồng khai thác"
+    message="Bạn không có quyền xem hợp đồng khai thác nào của phương tiện này."
+  />
+  } @case ('failed') { @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được hợp đồng khai thác"
+    [message]="failure.message"
+    [retryLabel]="failure.kind === 'validation' ? null : 'Thử lại'"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    } @if (failure.kind === 'validation') {
+    <button
+      pButton
+      type="button"
+      size="small"
+      [outlined]="true"
+      (click)="clearFilter()"
+    >
+      <span pButtonLabel>Xem tất cả hợp đồng</span>
+    </button>
+    }
+  </fp-ui-error-state>
+  } } @default { @if (result(); as result) {
+  <div class="results" [attr.aria-busy]="busy() ? 'true' : null">
+    @if (pastLastPage()) {
+    <div class="past-last">
+      <p>Trang này không còn hợp đồng nào.</p>
+      <button
+        pButton
+        type="button"
+        size="small"
+        [outlined]="true"
+        (click)="goToPage(1)"
+      >
+        <span pButtonLabel>Về trang đầu</span>
+      </button>
+    </div>
+    } @else if (result.items.length === 0) { @if (filtered()) {
+    <fp-ui-empty-state
+      icon="pi pi-filter"
+      heading="Không có hợp đồng phù hợp"
+      message="Không có hợp đồng khai thác nào ở trạng thái đã chọn."
+    >
+      <button
+        pButton
+        type="button"
+        size="small"
+        [outlined]="true"
+        (click)="clearFilter()"
+      >
+        <span pButtonLabel>Xem tất cả hợp đồng</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else {
+    <fp-ui-empty-state
+      icon="pi pi-file"
+      heading="Chưa có hợp đồng khai thác"
+      message="Phương tiện chưa có hợp đồng khai thác nào mà bạn được xem."
+    />
+    } } @else {
+    <ol class="records" aria-label="Các hợp đồng khai thác">
+      @for (row of rows(); track row.id) {
+      <li
+        class="record"
+        [attr.data-agreement-id]="row.id"
+        [attr.data-status]="row.status"
+        [attr.data-agreement-type]="row.agreementType"
+      >
+        <div class="record-head">
+          <fp-ui-status-tag
+            [status]="row.status"
+            [label]="row.summary.status"
+            [severity]="row.summary.severity"
+          />
+          <span class="agreement-type">{{ row.summary.type }}</span>
+          <a
+            pButton
+            class="open"
+            size="small"
+            [text]="true"
+            [routerLink]="row.link"
+            [state]="row.state"
+            [attr.aria-label]="row.linkLabel"
+          >
+            <span pButtonLabel>Xem chi tiết</span>
+            <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+          </a>
+        </div>
+        <dl class="fields">
+          @for (field of row.fields; track field.label) {
+          <div class="field">
+            <dt>{{ field.label }}</dt>
+            <dd>
+              @if (field.code) {
+              <code>{{ field.value }}</code>
+              } @else { {{ field.value }} }
+            </dd>
+          </div>
+          }
+        </dl>
+      </li>
+      }
+    </ol>
+    } @if (result.totalPages > 1) {
+    <nav class="pager" aria-label="Phân trang hợp đồng khai thác">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="busy() || result.page <= 1 ? 'true' : null"
+        (click)="result.page > 1 && goToPage(result.page - 1)"
+      >
+        <i class="pi pi-angle-left" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Trang trước</span>
+      </button>
+      <span class="page-info">
+        Trang {{ result.page }} / {{ result.totalPages }}
+      </span>
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="
+          busy() || result.page >= result.totalPages ? 'true' : null
+        "
+        (click)="result.page < result.totalPages && goToPage(result.page + 1)"
+      >
+        <span pButtonLabel>Trang sau</span>
+        <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+      </button>
+    </nav>
+    }
+  </div>
+  } @else {
+  <fp-ui-loading-state message="Đang tải hợp đồng khai thác…" />
+  } } }
+</section>

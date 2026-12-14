@@ -11,6 +11,7 @@ import {
   type OrganizationMember,
   type UserAccount,
   type Vehicle,
+  type VehicleAgreement,
   type VehicleMasterData,
   type VehicleOwnership,
   type VehicleSummary,
@@ -561,6 +562,92 @@ const bindsToString = (value: unknown) =>
  *   the vehicle (still VERIFIED, same managing party) are left as they are;
  *   answered 201. Bodies are kept in `ownershipTransferBodies`.
  *
+ * - lists a vehicle's operating agreements
+ *   (`GET /api/vehicles/{id}/operating-agreements`) like
+ *   AgreementHandler.ListForVehicleAsync: a bare 404 for an id that is not a
+ *   GUID, 401, 400 `Paging.Invalid` (page 1–100000, size 1–100, defaults 1
+ *   and 20), 400 `Agreement.StatusInvalid` (a status code, any case, spaces
+ *   ignored), 404 `Vehicle.NotFound` without a relation; then the managing
+ *   party with VEHICLES.AGREEMENT.READ sees every agreement, anyone else
+ *   only those it is a party to (`agreementParties`), else 403
+ *   `Vehicle.Forbidden`; only then an `agreementListFailures` entry.
+ *   Filtered on the stored status, newest start date first (then created).
+ *   Each query string is kept in `agreementListQueries`.
+ * - reads one agreement (`GET …/operating-agreements/{agreementId}`) like
+ *   AgreementHandler.GetAsync: a bare 404 for ids that are not GUIDs, 401,
+ *   404 `Vehicle.NotFound` without a relation, 404 `Agreement.NotFound`
+ *   for an agreement not of this vehicle, 403 `Vehicle.Forbidden` for one
+ *   the caller may not read (as above); only then an
+ *   `agreementDetailFailures` entry. Paths are kept in
+ *   `agreementDetailRequests`.
+ *   The agreements come from `vehicleAgreements` (by vehicle id), returned
+ *   as stored: `canTerminate` is the test's value, never computed here.
+ *
+ * - looks up one user (`GET /api/identity/user-lookup`) like
+ *   UserLookupController and LookupUserHandler: 401; then model validation
+ *   (400 without an errorCode): an id that is not a GUID, an e-mail over 254
+ *   or a phone over 32 characters, then not exactly one of email/phoneNumber
+ *   or not exactly one of vehicleId/organizationId; then the vehicle context
+ *   as for creating an agreement (VehicleLoader.ForManagerChangeAsync with
+ *   AGREEMENT.MANAGE): 404 `Vehicle.NotFound`, 403 `Vehicle.Forbidden`
+ *   (not the managing party, or without the permission), 422
+ *   `Vehicle.PartyNotActive` (`inactiveManagerVehicles`); then 400
+ *   `User.LookupIdentifierInvalid` (EmailAddress / PhoneNumber rules); then
+ *   404 `User.NotFound` for an unknown **or suspended** account of
+ *   `lookupUsers`; only then a `userLookupFailures` entry. Answers only
+ *   `{ id, fullName }`. The `organizationId` context (driver affiliations)
+ *   is not modelled: 501. Query strings are kept in `userLookupQueries`.
+ * - searches the organization directory (`GET /api/organization-directory`)
+ *   like OrganizationDirectoryController and
+ *   SearchOrganizationDirectoryHandler: 401; model validation (400): missing
+ *   or non-GUID vehicleId, page/pageSize not an Int32, type over 40
+ *   characters; the vehicle context (as above); 400
+ *   `OrganizationDirectory.SearchInvalid` (trimmed search shorter than 2 or
+ *   over 100), `Organization.TypeInvalid` (any case, spaces ignored),
+ *   `Paging.Invalid` (page 1–100000, size 1–20, defaults 1 and 20); only
+ *   then a `directoryFailures` entry. ACTIVE organizations of
+ *   `directoryOrganizations` whose code starts with, or name contains, the
+ *   search (case ignored), by name then id; only id, code, name and type.
+ *   Query strings are kept in `directoryQueries`.
+ *
+ * - creates an operating agreement (`POST /api/vehicles/{id}/operating-agreements`)
+ *   like AgreementHandler.CreateAsync and Vehicle.CreateOperatingAgreement:
+ *   a bare 404 for an id that is not a GUID, 401, model binding of
+ *   CreateOperatingAgreementRequest (400 `AgreementType` / `StartDate` when
+ *   missing, `$.startDate` / `$.endDate` when not real dates, `$.operator…Id`
+ *   / `$.agreementDocumentId` when not GUIDs), 400 `Agreement.TypeInvalid`
+ *   before the vehicle is read, the vehicle check (404 `Vehicle.NotFound`, 403
+ *   `Vehicle.Forbidden` without the managing relation and AGREEMENT.MANAGE,
+ *   422 `Vehicle.PartyNotActive`); then the operator: OWNER_OPERATED without
+ *   any operator field takes the managing party (`agreementManagingParties`,
+ *   else the verified owner); otherwise 400 `Party.TypeInvalid` (not USER /
+ *   ORGANIZATION with exactly its non-empty id) and 400 `Party.NotFound` (a
+ *   user other than the signed-in one, `accounts`, ACTIVE `lookupUsers`,
+ *   `activeTransferUsers`; an organization other than the ACTIVE ones given,
+ *   ACTIVE `directoryOrganizations`, `activeTransferOrganizations`); 400
+ *   `Document.NotUsable` for any document; then 422 `Vehicle.Decommissioned`,
+ *   `Agreement.OwnershipNotVerified` (no VERIFIED record),
+ *   `Agreement.OperatorInvalid` (OWNER_OPERATED not naming the owner, or
+ *   another type naming it), `Agreement.DatesInvalid`,
+ *   `Agreement.StartsBeforeOwnership`, in the domain's order; only then an
+ *   `agreementCreateFailures` entry (with `applied: true` the draft is
+ *   created first: an answer lost after the server committed). The DRAFT is
+ *   added to `vehicleAgreements` (so the list and detail routes return it)
+ *   with `canTerminate: true` (AgreementTermination.CanTerminate: the
+ *   creator holds AGREEMENT.MANAGE in the active managing party, and a draft
+ *   is terminable); answered 201. Bodies are kept in `agreementCreateBodies`.
+ * - submits a draft (`POST …/operating-agreements/{agreementId}/submit`) like
+ *   AgreementHandler.SubmitAsync and Vehicle.SubmitOperatingAgreement: a bare
+ *   404 for ids that are not GUIDs, 401, the vehicle check (as above), 404
+ *   `Agreement.NotFound`, then 422 `Vehicle.Decommissioned`,
+ *   `Agreement.OwnerChanged` (the agreement's owner is not the verified
+ *   owner), `Agreement.AlreadyEnded` (end date before today in UTC),
+ *   `Agreement.Conflict` (another ACTIVE agreement overlapping its period,
+ *   unless both are SERVICE_CONTRACT), `Agreement.NotDraft`, in the domain's
+ *   order; only then an `agreementSubmitFailures` entry (`applied` as
+ *   above). The agreement becomes PENDING_VERIFICATION with `submittedAt`;
+ *   answered 200. Paths are kept in `agreementSubmitRequests`.
+ *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
  * It records what the application sent and the tokens it issued.
@@ -827,6 +914,83 @@ export class FakeApi {
     errorCode?: string;
     applied?: boolean;
   }[] = [];
+  /**
+   * The operating agreements of each vehicle (by id, any order), as the API
+   * would answer them today (status as of today, `canTerminate` for the
+   * caller who reads them).
+   */
+  readonly vehicleAgreements: Record<string, VehicleAgreement[]> = {};
+  /**
+   * The agreements (by id) each user (by id) is a party to with
+   * VEHICLES.AGREEMENT.READ, as owner or operator (AgreementPartyGrant): what
+   * a caller who is not the managing party may read.
+   */
+  readonly agreementParties: Record<string, string[]> = {};
+  /** Query strings of every `GET …/operating-agreements`, in order. */
+  readonly agreementListQueries: string[] = [];
+  /** Failures for the next agreement lists, after the API's own checks. */
+  readonly agreementListFailures: { status: number; errorCode?: string }[] = [];
+  /** Paths of every `GET …/operating-agreements/{agreementId}`, in order. */
+  readonly agreementDetailRequests: string[] = [];
+  /** Failures for the next agreement reads, after the API's own checks. */
+  readonly agreementDetailFailures: { status: number; errorCode?: string }[] =
+    [];
+  /** Bodies of every `POST …/operating-agreements`, in order. */
+  readonly agreementCreateBodies: unknown[] = [];
+  /**
+   * Failures for creates that pass every check, in order. With
+   * `applied: true` the draft is created first (the answer is lost after the
+   * server committed).
+   */
+  readonly agreementCreateFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /** Paths of every `POST …/operating-agreements/{id}/submit`, in order. */
+  readonly agreementSubmitRequests: string[] = [];
+  /** Failures for submits that pass every check (`applied` as above). */
+  readonly agreementSubmitFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /**
+   * The managing party of a vehicle (by id), when it is not the verified
+   * owner: what an OWNER_OPERATED create without operator fields names.
+   */
+  readonly agreementManagingParties: Record<
+    string,
+    { type: 'USER' | 'ORGANIZATION'; id: string }
+  > = {};
+  /**
+   * The accounts the user lookup can find, any status: a SUSPENDED one is
+   * answered like an unknown one.
+   */
+  readonly lookupUsers: {
+    id: string;
+    fullName: string;
+    email: string | null;
+    phoneNumber: string | null;
+    status: 'ACTIVE' | 'SUSPENDED';
+  }[] = [];
+  /** Query strings of every `GET /api/identity/user-lookup`, raw, in order. */
+  readonly userLookupQueries: string[] = [];
+  /** Failures for the next user lookups, after the API's own checks. */
+  readonly userLookupFailures: { status: number; errorCode?: string }[] = [];
+  /** The organizations the directory searches, any status. */
+  readonly directoryOrganizations: Pick<
+    Organization,
+    | 'id'
+    | 'organizationCode'
+    | 'organizationName'
+    | 'organizationType'
+    | 'status'
+  >[] = [];
+  /** Query strings of every `GET /api/organization-directory`, raw, in order. */
+  readonly directoryQueries: string[] = [];
+  /** Failures for the next directory searches, after the API's own checks. */
+  readonly directoryFailures: { status: number; errorCode?: string }[] = [];
   /** Plates already registered by someone the caller cannot see. */
   readonly takenPlates: string[] = [];
   /** How many times the master data was requested. */
@@ -899,6 +1063,12 @@ export class FakeApi {
         return route.fulfill({ status: 204 });
       }
     }
+    if (path === '/api/identity/user-lookup' && request.method() === 'GET') {
+      return this.lookupUser(route);
+    }
+    if (path === '/api/organization-directory' && request.method() === 'GET') {
+      return this.searchDirectory(route);
+    }
     if (path === '/api/vehicle-types' && request.method() === 'GET') {
       return this.vehicleTypes(route);
     }
@@ -940,6 +1110,42 @@ export class FakeApi {
         route,
         decodeURIComponent(withdraw[1]),
         decodeURIComponent(withdraw[2]),
+      );
+    }
+    const agreements =
+      /^\/api\/vehicles\/([^/]+)\/operating-agreements(?:\/([^/]+))?$/.exec(
+        path,
+      );
+    if (agreements && request.method() === 'GET') {
+      const vehicleId = decodeURIComponent(agreements[1]);
+      if (agreements[2] === undefined) {
+        return this.listAgreements(route, vehicleId);
+      }
+      this.agreementDetailRequests.push(path);
+      return this.getAgreement(
+        route,
+        vehicleId,
+        decodeURIComponent(agreements[2]),
+      );
+    }
+    if (
+      agreements &&
+      agreements[2] === undefined &&
+      request.method() === 'POST'
+    ) {
+      this.agreementCreateBodies.push(request.postDataJSON());
+      return this.createAgreement(route, decodeURIComponent(agreements[1]));
+    }
+    const submit =
+      /^\/api\/vehicles\/([^/]+)\/operating-agreements\/([^/]+)\/submit$/.exec(
+        path,
+      );
+    if (submit && request.method() === 'POST') {
+      this.agreementSubmitRequests.push(path);
+      return this.submitAgreement(
+        route,
+        decodeURIComponent(submit[1]),
+        decodeURIComponent(submit[2]),
       );
     }
     const vehicleStatus = /^\/api\/vehicles\/([^/]+)\/status$/.exec(path);
@@ -2164,6 +2370,634 @@ export class FakeApi {
         sorted.length,
       ),
     });
+  }
+
+  /**
+   * The context of a party lookup (LookupContextAuthorizer with a vehicle):
+   * the caller may manage the vehicle's operating agreements. The answer to
+   * send when not, else null.
+   */
+  private lookupContextDenied(route: Route, owner: string, vehicleId: string) {
+    const access = this.vehicleAccessOf(owner, vehicleId);
+    if (!access) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    if (
+      access.summary.relation !== 'MANAGER' ||
+      !access.permissions.includes('VEHICLES.AGREEMENT.MANAGE')
+    ) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    const id = access.summary.id.toLowerCase();
+    if (this.inactiveManagerVehicles.some((v) => v.toLowerCase() === id)) {
+      return problem(route, 422, 'Vehicle.PartyNotActive');
+    }
+    return null;
+  }
+
+  /** Like UserLookupController (see the class comment). */
+  private lookupUser(route: Route) {
+    const request = route.request();
+    const url = new URL(request.url());
+    this.userLookupQueries.push(url.search);
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const query = url.searchParams;
+    const email = query.get('email');
+    const phone = query.get('phoneNumber');
+    const vehicleId = query.get('vehicleId');
+    const organizationId = query.get('organizationId');
+    // `Guid?` binding, then [StringLength], then IValidatableObject.
+    const badIds = [
+      ['vehicleId', vehicleId],
+      ['organizationId', organizationId],
+    ].filter(([, v]) => v !== null && v.trim() !== '' && !GUID.test(v.trim()));
+    if (badIds.length) {
+      return modelErrors(
+        route,
+        badIds.map(([key]) => key as string),
+      );
+    }
+    const tooLong = [
+      ...((email?.length ?? 0) > 254 ? ['Email'] : []),
+      ...((phone?.length ?? 0) > 32 ? ['PhoneNumber'] : []),
+    ];
+    if (tooLong.length) {
+      return modelErrors(route, tooLong);
+    }
+    const blank = (v: string | null) => !v || v.trim() === '';
+    const hasVehicle = !blank(vehicleId);
+    const hasOrganization = !blank(organizationId);
+    const invalid = [
+      ...(blank(email) === blank(phone) ? ['Email', 'PhoneNumber'] : []),
+      ...(hasVehicle === hasOrganization
+        ? ['VehicleId', 'OrganizationId']
+        : []),
+    ];
+    if (invalid.length) {
+      return modelErrors(route, invalid);
+    }
+    if (!hasVehicle) {
+      // Driver affiliations are not modelled here.
+      return route.fulfill({ status: 501 });
+    }
+    const denied = this.lookupContextDenied(
+      route,
+      owner,
+      (vehicleId as string).trim(),
+    );
+    if (denied) {
+      return denied;
+    }
+    // EmailAddress.TryCreate / PhoneNumber.TryCreate, written independently.
+    let match: (user: FakeApi['lookupUsers'][number]) => boolean;
+    if (!blank(email)) {
+      const value = (email as string).trim();
+      const at = value.lastIndexOf('@');
+      const host = value.slice(at + 1);
+      if (
+        /\s/.test(value) ||
+        at <= 0 ||
+        value.indexOf('@') !== at ||
+        !host.includes('.') ||
+        host.startsWith('.') ||
+        host.endsWith('.')
+      ) {
+        return problem(route, 400, 'User.LookupIdentifierInvalid');
+      }
+      const lower = value.toLowerCase();
+      match = (user) => user.email?.toLowerCase() === lower;
+    } else {
+      let compact = (phone as string).replace(/[ .()-]/g, '');
+      if (compact.startsWith('00')) {
+        compact = '+' + compact.slice(2);
+      }
+      if (!/^\+[1-9][0-9]{7,14}$/.test(compact)) {
+        return problem(route, 400, 'User.LookupIdentifierInvalid');
+      }
+      match = (user) => user.phoneNumber === compact;
+    }
+    const user = this.lookupUsers.find(
+      (u) => u.status === 'ACTIVE' && match(u),
+    );
+    if (!user) {
+      return problem(route, 404, 'User.NotFound');
+    }
+    const failure = this.userLookupFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: { id: user.id, fullName: user.fullName } });
+  }
+
+  /** Like OrganizationDirectoryController (see the class comment). */
+  private searchDirectory(route: Route) {
+    const request = route.request();
+    const url = new URL(request.url());
+    this.directoryQueries.push(url.search);
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const query = url.searchParams;
+    const vehicleId = query.get('vehicleId')?.trim() ?? '';
+    const page = boundInt(query.get('page'));
+    const pageSize = boundInt(query.get('pageSize'));
+    const type = query.get('type');
+    const invalid = [
+      ...(!GUID.test(vehicleId) ? ['VehicleId'] : []),
+      ...(page === 'invalid' ? ['page'] : []),
+      ...(pageSize === 'invalid' ? ['pageSize'] : []),
+      ...((type?.length ?? 0) > 40 ? ['Type'] : []),
+    ];
+    if (page === 'invalid' || pageSize === 'invalid' || invalid.length) {
+      return modelErrors(route, invalid);
+    }
+    const denied = this.lookupContextDenied(route, owner, vehicleId);
+    if (denied) {
+      return denied;
+    }
+    const search = query.get('search')?.trim() ?? '';
+    if (search.length < 2 || search.length > 100) {
+      return problem(route, 400, 'OrganizationDirectory.SearchInvalid');
+    }
+    const typeCode = type?.trim().toUpperCase() ?? '';
+    if (
+      typeCode !== '' &&
+      !(OrganizationTypes as readonly string[]).includes(typeCode)
+    ) {
+      return problem(route, 400, 'Organization.TypeInvalid');
+    }
+    if (
+      !(page === null || (page >= 1 && page <= 100_000)) ||
+      !(pageSize === null || (pageSize >= 1 && pageSize <= 20))
+    ) {
+      return problem(route, 400, 'Paging.Invalid');
+    }
+    const failure = this.directoryFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const upper = search.toUpperCase();
+    const found = this.directoryOrganizations
+      .filter(
+        (o) =>
+          o.status === 'ACTIVE' &&
+          (typeCode === '' || o.organizationType === typeCode) &&
+          (o.organizationCode.toUpperCase().startsWith(upper) ||
+            o.organizationName.toUpperCase().includes(upper)),
+      )
+      .sort(
+        (a, b) =>
+          a.organizationName.localeCompare(b.organizationName) ||
+          a.id.localeCompare(b.id),
+      )
+      .map(({ id, organizationCode, organizationName, organizationType }) => ({
+        id,
+        organizationCode,
+        organizationName,
+        organizationType,
+      }));
+    const size = pageSize ?? 20;
+    const number = page ?? 1;
+    return route.fulfill({
+      json: aPage(
+        found.slice((number - 1) * size, number * size),
+        number,
+        size,
+        found.length,
+      ),
+    });
+  }
+
+  /**
+   * Whether the caller reads every agreement of the vehicle (the managing
+   * party with AGREEMENT.READ) or only those it is a party to.
+   */
+  private agreementReader(owner: string, vehicleId: string) {
+    const access = this.vehicleAccessOf(owner, vehicleId);
+    if (!access) {
+      return null;
+    }
+    const manager =
+      access.summary.relation === 'MANAGER' &&
+      access.permissions.includes('VEHICLES.AGREEMENT.READ');
+    const parties = new Set(this.agreementParties[owner] ?? []);
+    return {
+      vehicleId: access.summary.id,
+      mayRead: (agreement: VehicleAgreement) =>
+        manager || parties.has(agreement.id),
+      manager,
+    };
+  }
+
+  /** Like AgreementHandler.ListForVehicleAsync (see the class comment). */
+  private listAgreements(route: Route, vehicleId: string) {
+    const request = route.request();
+    const url = new URL(request.url());
+    this.agreementListQueries.push(url.search);
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const page = boundInt(url.searchParams.get('page'));
+    const pageSize = boundInt(url.searchParams.get('pageSize'));
+    if (page === 'invalid' || pageSize === 'invalid') {
+      return modelInvalid(route);
+    }
+    if (
+      !(page === null || (page >= 1 && page <= 100_000)) ||
+      !(pageSize === null || (pageSize >= 1 && pageSize <= 100))
+    ) {
+      return problem(route, 400, 'Paging.Invalid');
+    }
+    const rawStatus = url.searchParams.get('status')?.trim() ?? '';
+    const status = rawStatus.toUpperCase();
+    const statuses = [
+      'DRAFT',
+      'PENDING_VERIFICATION',
+      'ACTIVE',
+      'EXPIRED',
+      'TERMINATED',
+      'REJECTED',
+    ];
+    if (status !== '' && !statuses.includes(status)) {
+      return problem(route, 400, 'Agreement.StatusInvalid');
+    }
+    const reader = this.agreementReader(owner, vehicleId);
+    if (!reader) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const visible = (this.vehicleAgreements[reader.vehicleId] ?? []).filter(
+      reader.mayRead,
+    );
+    if (!reader.manager && visible.length === 0) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    const failure = this.agreementListFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const size = pageSize ?? 20;
+    const number = page ?? 1;
+    const sorted = visible
+      .filter((a) => status === '' || a.status === status)
+      .sort(
+        (a, b) =>
+          b.startDate.localeCompare(a.startDate) ||
+          Date.parse(b.createdAt) - Date.parse(a.createdAt),
+      );
+    return route.fulfill({
+      json: aPage(
+        sorted.slice((number - 1) * size, number * size),
+        number,
+        size,
+        sorted.length,
+      ),
+    });
+  }
+
+  /** The VERIFIED ownership record of a vehicle, if any. */
+  private verifiedOwnerOf(vehicleId: string) {
+    const verified = this.ownershipsOf(vehicleId).find(
+      (o) => o.status === 'VERIFIED',
+    );
+    if (!verified) {
+      return null;
+    }
+    const id =
+      verified.ownerType === 'USER'
+        ? verified.ownerUserId
+        : verified.ownerOrganizationId;
+    return id
+      ? {
+          type: verified.ownerType,
+          id: id.toLowerCase(),
+          startDate: verified.ownershipStartDate,
+        }
+      : null;
+  }
+
+  /** PartyDirectory.ExistsAndActiveAsync, over every party the fake knows. */
+  private partyExistsAndActive(party: { type: string; id: string }) {
+    const users = [
+      this.user.id,
+      ...Object.values(this.accounts).map((a) => a.id),
+      ...this.lookupUsers.filter((u) => u.status === 'ACTIVE').map((u) => u.id),
+      ...this.activeTransferUsers,
+    ];
+    const organizations = [
+      ...this.organizations,
+      ...Object.values(this.organizationsByUser).flat(),
+      ...this.directoryOrganizations,
+    ]
+      .filter((o) => o.status === 'ACTIVE')
+      .map((o) => o.id)
+      .concat(this.activeTransferOrganizations);
+    return (party.type === 'USER' ? users : organizations).some(
+      (known) => known.toLowerCase() === party.id.toLowerCase(),
+    );
+  }
+
+  /** Like AgreementHandler.CreateAsync (see the class comment). */
+  private createAgreement(route: Route, vehicleId: string) {
+    const request = route.request();
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const body = request.postDataJSON() as Record<string, unknown> | null;
+    if (!body || typeof body !== 'object') {
+      return modelErrors(route, ['request']);
+    }
+    const text = (key: string) =>
+      typeof body[key] === 'string' ? (body[key] as string) : null;
+    const invalid: string[] = [];
+    const guidOrNull = (key: string) => {
+      const value = body[key];
+      if (
+        value !== undefined &&
+        value !== null &&
+        !(typeof value === 'string' && GUID.test(value))
+      ) {
+        invalid.push(`$.${key}`);
+      }
+    };
+    const dateOrNull = (key: string) => {
+      const value = body[key];
+      if (
+        value !== undefined &&
+        value !== null &&
+        !(typeof value === 'string' && isIsoDate(value))
+      ) {
+        invalid.push(`$.${key}`);
+      }
+    };
+    guidOrNull('operatorUserId');
+    guidOrNull('operatorOrganizationId');
+    guidOrNull('agreementDocumentId');
+    dateOrNull('startDate');
+    dateOrNull('endDate');
+    if (invalid.length) {
+      return modelErrors(route, invalid);
+    }
+    const type = text('agreementType');
+    const operatorType = text('operatorType');
+    const missing = [
+      ...(!type || !type.trim() || type.length > 40 ? ['AgreementType'] : []),
+      ...((operatorType?.length ?? 0) > 40 ? ['OperatorType'] : []),
+      ...(typeof body['startDate'] !== 'string' ? ['StartDate'] : []),
+    ];
+    if (missing.length) {
+      return modelErrors(route, missing);
+    }
+    const agreementType = (type as string).trim().toUpperCase();
+    if (
+      !['OWNER_OPERATED', 'LEASE', 'AFFILIATION', 'SERVICE_CONTRACT'].includes(
+        agreementType,
+      )
+    ) {
+      return problem(route, 400, 'Agreement.TypeInvalid');
+    }
+    const denied = this.lookupContextDenied(route, owner, vehicleId);
+    if (denied) {
+      return denied;
+    }
+    const summaryId = (
+      this.vehicleAccessOf(owner, vehicleId) ?? {
+        summary: { id: vehicleId },
+      }
+    ).summary.id;
+    const verified = this.verifiedOwnerOf(summaryId);
+    const userId = body['operatorUserId'] as string | null | undefined;
+    const organizationId = body['operatorOrganizationId'] as
+      string | null | undefined;
+    let operator: { type: 'USER' | 'ORGANIZATION'; id: string };
+    if (
+      agreementType === 'OWNER_OPERATED' &&
+      (operatorType ?? null) === null &&
+      (userId ?? null) === null &&
+      (organizationId ?? null) === null
+    ) {
+      const managing =
+        this.agreementManagingParties[summaryId] ??
+        (verified ? { type: verified.type, id: verified.id } : null) ??
+        ({ type: 'USER', id: owner } as const);
+      operator = { type: managing.type, id: managing.id.toLowerCase() };
+    } else {
+      const partyType = operatorType?.trim().toUpperCase() ?? '';
+      const EMPTY = '00000000-0000-0000-0000-000000000000';
+      if (
+        partyType === 'USER' &&
+        userId &&
+        userId !== EMPTY &&
+        (organizationId ?? null) === null
+      ) {
+        operator = { type: 'USER', id: userId.toLowerCase() };
+      } else if (
+        partyType === 'ORGANIZATION' &&
+        organizationId &&
+        organizationId !== EMPTY &&
+        (userId ?? null) === null
+      ) {
+        operator = { type: 'ORGANIZATION', id: organizationId.toLowerCase() };
+      } else {
+        return problem(route, 400, 'Party.TypeInvalid');
+      }
+      if (!this.partyExistsAndActive(operator)) {
+        return problem(route, 400, 'Party.NotFound');
+      }
+    }
+    // VehicleInput.CheckDocumentAsync: the fake keeps no documents.
+    if (body['agreementDocumentId']) {
+      return problem(route, 400, 'Document.NotUsable');
+    }
+    // Vehicle.CreateOperatingAgreement, in its order.
+    const vehicle = this.vehicleDetails[summaryId];
+    if (vehicle?.status === 'DECOMMISSIONED') {
+      return problem(route, 422, 'Vehicle.Decommissioned');
+    }
+    if (!verified) {
+      return problem(route, 422, 'Agreement.OwnershipNotVerified');
+    }
+    const isOwner =
+      operator.type === verified.type && operator.id === verified.id;
+    if (agreementType === 'OWNER_OPERATED' ? !isOwner : isOwner) {
+      return problem(route, 422, 'Agreement.OperatorInvalid');
+    }
+    const startDate = body['startDate'] as string;
+    const endDate = (body['endDate'] as string | null | undefined) ?? null;
+    if (endDate !== null && endDate < startDate) {
+      return problem(route, 422, 'Agreement.DatesInvalid');
+    }
+    if (startDate < verified.startDate) {
+      return problem(route, 422, 'Agreement.StartsBeforeOwnership');
+    }
+    const failure = this.agreementCreateFailures.shift();
+    const now = new Date().toISOString();
+    const hex = randomBytes(16).toString('hex');
+    const created: VehicleAgreement = {
+      id: `019${hex.slice(0, 5)}-${hex.slice(5, 9)}-7${hex.slice(9, 12)}-8${hex.slice(12, 15)}-${hex.slice(15, 27)}`,
+      vehicleId: summaryId,
+      ownerType: verified.type,
+      ownerUserId: verified.type === 'USER' ? verified.id : null,
+      ownerOrganizationId:
+        verified.type === 'ORGANIZATION' ? verified.id : null,
+      operatorType: operator.type,
+      operatorUserId: operator.type === 'USER' ? operator.id : null,
+      operatorOrganizationId:
+        operator.type === 'ORGANIZATION' ? operator.id : null,
+      agreementType: agreementType as VehicleAgreement['agreementType'],
+      exclusiveRights: agreementType !== 'SERVICE_CONTRACT',
+      startDate,
+      endDate,
+      status: 'DRAFT',
+      agreementDocumentId: null,
+      submittedAt: null,
+      verifiedAt: null,
+      verifiedByUserId: null,
+      rejectionReason: null,
+      terminatedAt: null,
+      terminationReason: null,
+      createdAt: now,
+      updatedAt: now,
+      vehicleCode: null,
+      licensePlate: null,
+      canTerminate: true,
+    };
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    (this.vehicleAgreements[summaryId] ??= []).push(created);
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ status: 201, json: created });
+  }
+
+  /** Like AgreementHandler.SubmitAsync (see the class comment). */
+  private submitAgreement(
+    route: Route,
+    vehicleId: string,
+    agreementId: string,
+  ) {
+    const request = route.request();
+    if (!GUID.test(vehicleId) || !GUID.test(agreementId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const denied = this.lookupContextDenied(route, owner, vehicleId);
+    if (denied) {
+      return denied;
+    }
+    const summaryId = (
+      this.vehicleAccessOf(owner, vehicleId) ?? {
+        summary: { id: vehicleId },
+      }
+    ).summary.id;
+    const agreements = this.vehicleAgreements[summaryId] ?? [];
+    const index = agreements.findIndex(
+      (a) => a.id.toLowerCase() === agreementId.toLowerCase(),
+    );
+    if (index < 0) {
+      return problem(route, 404, 'Agreement.NotFound');
+    }
+    const agreement = agreements[index];
+    // Vehicle.SubmitOperatingAgreement, in its order.
+    if (this.vehicleDetails[summaryId]?.status === 'DECOMMISSIONED') {
+      return problem(route, 422, 'Vehicle.Decommissioned');
+    }
+    const verified = this.verifiedOwnerOf(summaryId);
+    const grantedBy =
+      agreement.ownerType === 'USER'
+        ? agreement.ownerUserId
+        : agreement.ownerOrganizationId;
+    if (
+      !verified ||
+      verified.type !== agreement.ownerType ||
+      verified.id !== grantedBy?.toLowerCase()
+    ) {
+      return problem(route, 422, 'Agreement.OwnerChanged');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (agreement.endDate !== null && agreement.endDate < today) {
+      return problem(route, 422, 'Agreement.AlreadyEnded');
+    }
+    const max = '9999-12-31';
+    const conflict = agreements.some(
+      (other) =>
+        other.id !== agreement.id &&
+        other.status === 'ACTIVE' &&
+        agreement.startDate <= (other.endDate ?? max) &&
+        other.startDate <= (agreement.endDate ?? max) &&
+        !(
+          other.agreementType === 'SERVICE_CONTRACT' &&
+          agreement.agreementType === 'SERVICE_CONTRACT'
+        ),
+    );
+    if (conflict) {
+      return problem(route, 422, 'Agreement.Conflict');
+    }
+    if (agreement.status !== 'DRAFT') {
+      return problem(route, 422, 'Agreement.NotDraft');
+    }
+    const failure = this.agreementSubmitFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const now = new Date().toISOString();
+    const submitted: VehicleAgreement = {
+      ...agreement,
+      status: 'PENDING_VERIFICATION',
+      submittedAt: now,
+      updatedAt: now,
+    };
+    agreements[index] = submitted;
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: submitted });
+  }
+
+  /** Like AgreementHandler.GetAsync (see the class comment). */
+  private getAgreement(route: Route, vehicleId: string, agreementId: string) {
+    const request = route.request();
+    if (!GUID.test(vehicleId) || !GUID.test(agreementId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const reader = this.agreementReader(owner, vehicleId);
+    if (!reader) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const agreement = (this.vehicleAgreements[reader.vehicleId] ?? []).find(
+      (a) => a.id.toLowerCase() === agreementId.toLowerCase(),
+    );
+    if (!agreement) {
+      return problem(route, 404, 'Agreement.NotFound');
+    }
+    if (!reader.mayRead(agreement)) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    const failure = this.agreementDetailFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: agreement });
   }
 
   /** Like OwnershipHandler.ClaimAsync (see the class comment). */

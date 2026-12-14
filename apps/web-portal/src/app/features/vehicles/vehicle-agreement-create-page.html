@@ -1,0 +1,321 @@
+<fp-ui-page-container
+  heading="Tạo hợp đồng khai thác"
+  description="Hợp đồng được tạo ở dạng bản nháp. Bạn gửi bản nháp để quản trị viên nền tảng xác minh khi đã sẵn sàng."
+>
+  <a
+    pButton
+    pageActions
+    [routerLink]="vehicleLink()"
+    [queryParams]="backQueryParams"
+    [state]="backState"
+    [text]="true"
+    class="back"
+  >
+    <i class="pi pi-arrow-left" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>Về hợp đồng của phương tiện</span>
+  </a>
+
+  @if (created(); as created) {
+  <section class="result" role="status" data-result="created">
+    <h2>
+      <i class="pi pi-check-circle" aria-hidden="true"></i>
+      {{ created.reconciled ? 'Đã tìm thấy bản nháp hợp đồng' : 'Đã tạo bản nháp
+      hợp đồng' }}
+    </h2>
+    @if (created.reconciled) {
+    <p class="note">
+      Không nhận được phản hồi khi tạo, nhưng bản nháp khớp với yêu cầu của bạn
+      đã có trong danh sách hợp đồng của phương tiện. Yêu cầu không được gửi
+      lại.
+    </p>
+    }
+    <dl class="summary">
+      <div>
+        <dt>Loại hợp đồng</dt>
+        <dd>{{ created.summary.type }}</dd>
+      </div>
+      <div>
+        <dt>Thời hạn</dt>
+        <dd>{{ created.period }}</dd>
+      </div>
+      <div>
+        <dt>Trạng thái</dt>
+        <dd>
+          <fp-ui-status-tag
+            [status]="created.agreement.status"
+            [label]="created.summary.status"
+            [severity]="created.summary.severity"
+          />
+        </dd>
+      </div>
+    </dl>
+    <p class="note">
+      Bản nháp chưa được gửi xác minh. Mở hợp đồng để kiểm tra và gửi xác minh.
+    </p>
+    <div class="form-actions">
+      <a
+        pButton
+        [routerLink]="vehicleLink()"
+        [queryParams]="backQueryParams"
+        [state]="backState"
+        [text]="true"
+      >
+        <span pButtonLabel>Về hợp đồng của phương tiện</span>
+      </a>
+      <button pButton type="button" [outlined]="true" (click)="createAnother()">
+        <span pButtonLabel>Tạo hợp đồng khác</span>
+      </button>
+      <a pButton class="open" [routerLink]="created.link" [state]="detailState">
+        <span pButtonLabel>Mở hợp đồng</span>
+      </a>
+    </div>
+  </section>
+  } @else if (submission().kind === 'reconciling') {
+  <fp-ui-loading-state
+    message="Không nhận được phản hồi. Đang kiểm tra danh sách hợp đồng nháp…"
+  />
+  } @else if (uncertain(); as uncertain) {
+  <section class="result uncertain" role="alert" data-result="uncertain">
+    <h2>
+      <i class="pi pi-question-circle" aria-hidden="true"></i>
+      Chưa xác định được hợp đồng đã được tạo hay chưa
+    </h2>
+    <p class="note">
+      Không nhận được phản hồi khi tạo hợp đồng. Yêu cầu có thể đã được xử lý
+      nên không được gửi lại tự động.
+    </p>
+    @if (uncertain.readFailure; as readFailure) {
+    <p class="note">
+      Không đọc được danh sách hợp đồng nháp để kiểm tra: {{ readFailure.message
+      }}
+    </p>
+    } @else if (uncertain.candidates.length) {
+    <p class="note">
+      Có {{ uncertain.candidates.length }} bản nháp khớp với yêu cầu. Vui lòng
+      mở từng bản nháp để kiểm tra:
+    </p>
+    <ul class="candidates">
+      @for (candidate of uncertain.candidates; track candidate.agreement.id) {
+      <li>
+        <a [routerLink]="candidate.link" [state]="detailState"
+          >{{ candidate.summary.type }} · {{ candidate.period }}</a
+        >
+      </li>
+      }
+    </ul>
+    } @else {
+    <p class="note">
+      Chưa thấy bản nháp nào khớp với yêu cầu. Yêu cầu có thể vẫn đang được xử
+      lý: hãy kiểm tra lại danh sách hợp đồng trước khi tạo lại, để tránh tạo
+      trùng.
+    </p>
+    } @if (uncertain.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+    <div class="form-actions">
+      <button pButton type="button" [outlined]="true" (click)="backToForm()">
+        <span pButtonLabel>Tôi đã kiểm tra, quay lại biểu mẫu</span>
+      </button>
+      <button pButton type="button" (click)="checkAgain()">
+        <i class="pi pi-refresh" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Kiểm tra lại</span>
+      </button>
+    </div>
+  </section>
+  } @else { @if (formFailure(); as failure) {
+  <!-- Outside the form: still shown while the vehicle is read again, and
+       when it no longer allows creating. -->
+  <div class="failure" role="alert" [attr.data-kind]="failure.kind">
+    <p>{{ failure.message }}</p>
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    }
+  </div>
+  } @switch (context().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Đang tải thông tin phương tiện…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-search"
+    heading="Không tìm thấy phương tiện"
+    message="Phương tiện không tồn tại hoặc bạn không có quyền truy cập."
+  />
+  } @case ('not-allowed') {
+  <fp-ui-empty-state
+    icon="pi pi-lock"
+    heading="Không thể tạo hợp đồng khai thác"
+    message="Bạn không có quyền tạo hợp đồng khai thác cho phương tiện này, hoặc phương tiện không ở trạng thái cho phép (đã thanh lý hoặc chưa được xác minh quyền sở hữu)."
+  />
+  } @case ('no-owner') {
+  <fp-ui-empty-state
+    icon="pi pi-user-minus"
+    heading="Phương tiện chưa có chủ sở hữu được xác minh"
+    message="Chỉ chủ sở hữu đã được xác minh mới có thể giao quyền khai thác. Hợp đồng không thể được tạo cho đến khi quyền sở hữu được xác minh."
+  />
+  } @case ('failed') { @if (context().kind === 'failed') {
+  <fp-ui-error-state
+    heading="Không tải được thông tin phương tiện"
+    message="Cần thông tin phương tiện và chủ sở hữu để tạo hợp đồng. Vui lòng thử lại."
+    retryLabel="Thử lại"
+    (retry)="retryContext()"
+  />
+  } } @case ('ready') { @if (ownerView(); as ownerInfo) {
+  <div class="form" data-form="create-agreement">
+    <section class="section" aria-labelledby="fp-agreement-owner-heading">
+      <h2 id="fp-agreement-owner-heading">Bên giao quyền</h2>
+      <dl class="summary" data-owner>
+        <div>
+          <dt>Phương tiện</dt>
+          <dd>{{ ownerInfo.plate }}</dd>
+        </div>
+        <div>
+          <dt>Chủ sở hữu đã xác minh</dt>
+          <dd>{{ ownerInfo.type }} · <code>{{ ownerInfo.id }}</code></dd>
+        </div>
+        <div>
+          <dt>Sở hữu từ ngày</dt>
+          <dd>{{ ownerInfo.since }}</dd>
+        </div>
+      </dl>
+      <p class="hint">
+        Bên giao quyền luôn là chủ sở hữu hiện tại đã được xác minh, không thể
+        thay đổi.
+      </p>
+    </section>
+
+    <fieldset class="section" [disabled]="busy()">
+      <legend>Nội dung hợp đồng</legend>
+      <div class="grid">
+        <div class="field wide">
+          <label for="fp-agreement-type">
+            Loại hợp đồng <span class="required" aria-hidden="true">*</span>
+          </label>
+          <select
+            id="fp-agreement-type"
+            required
+            [attr.aria-invalid]="errors().agreementType ? true : null"
+            [attr.aria-describedby]="
+              errors().agreementType
+                ? fieldErrorId('fp-agreement-type')
+                : 'fp-agreement-type-hint'
+            "
+            (change)="chooseType($event)"
+          >
+            <option value="" [selected]="agreementType() === null">
+              Chọn loại hợp đồng
+            </option>
+            @for (option of typeOptions; track option.value) {
+            <option
+              [value]="option.value"
+              [selected]="agreementType() === option.value"
+            >
+              {{ option.label }}
+            </option>
+            }
+          </select>
+          <small class="hint" id="fp-agreement-type-hint"
+            >{{ typeHint() ?? 'Loại hợp đồng quyết định ai khai thác phương
+            tiện.' }}</small
+          >
+          <fp-ui-field-error
+            fieldId="fp-agreement-type"
+            [message]="errors().agreementType"
+          />
+        </div>
+
+        <div class="field">
+          <label for="fp-agreement-start">
+            Ngày bắt đầu <span class="required" aria-hidden="true">*</span>
+          </label>
+          <input
+            pInputText
+            id="fp-agreement-start"
+            type="date"
+            required
+            [min]="minStart()"
+            [value]="startDate()"
+            [attr.aria-invalid]="errors().startDate ? true : null"
+            [attr.aria-describedby]="
+              errors().startDate
+                ? fieldErrorId('fp-agreement-start')
+                : 'fp-agreement-start-hint'
+            "
+            (input)="typeStart($event)"
+          />
+          <small class="hint" id="fp-agreement-start-hint"
+            >Không trước ngày {{ ownerInfo.since }}.</small
+          >
+          <fp-ui-field-error
+            fieldId="fp-agreement-start"
+            [message]="errors().startDate"
+          />
+        </div>
+
+        <div class="field">
+          <label for="fp-agreement-end">Ngày kết thúc</label>
+          <input
+            pInputText
+            id="fp-agreement-end"
+            type="date"
+            [min]="startDate() || minStart()"
+            [value]="endDate()"
+            [attr.aria-invalid]="errors().endDate ? true : null"
+            [attr.aria-describedby]="
+              errors().endDate
+                ? fieldErrorId('fp-agreement-end')
+                : 'fp-agreement-end-hint'
+            "
+            (input)="typeEnd($event)"
+          />
+          <small class="hint" id="fp-agreement-end-hint"
+            >Để trống nếu hợp đồng không thời hạn.</small
+          >
+          <fp-ui-field-error
+            fieldId="fp-agreement-end"
+            [message]="errors().endDate"
+          />
+        </div>
+      </div>
+    </fieldset>
+
+    @if (agreementType(); as type) {
+    <fieldset class="section operator" [disabled]="busy()">
+      <legend class="visually-hidden">Bên khai thác</legend>
+      <fp-vehicle-agreement-operator-field
+        [agreementType]="type"
+        [vehicleId]="vehicleId()"
+        [owner]="owner()"
+        [showErrors]="attempted()"
+        [selection]="operator()"
+        (selectionChange)="chooseOperator($event)"
+      />
+      <fp-ui-field-error
+        fieldId="fp-agreement-operator-server"
+        [message]="errors().operator"
+      />
+    </fieldset>
+    }
+
+    <div class="form-actions">
+      <a
+        pButton
+        [routerLink]="vehicleLink()"
+        [queryParams]="backQueryParams"
+        [state]="backState"
+        [text]="true"
+      >
+        <span pButtonLabel>Hủy</span>
+      </a>
+      <button
+        pButton
+        type="button"
+        class="submit"
+        [loading]="busy()"
+        [disabled]="busy()"
+        (click)="create()"
+      >
+        <span pButtonLabel>Tạo bản nháp</span>
+      </button>
+    </div>
+  </div>
+  } } } }
+</fp-ui-page-container>

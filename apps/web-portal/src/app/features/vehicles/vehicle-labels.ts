@@ -3,6 +3,8 @@ import {
   SpecialVehicleType,
   TrailerType,
   TransmissionType,
+  VehicleAgreementStatus,
+  VehicleAgreementType,
   VehicleOwnershipClaimType,
   VehicleOwnershipState,
   VehicleOwnershipStatus,
@@ -90,6 +92,42 @@ export const VEHICLE_PARTY_TYPE_LABELS: Readonly<
 > = {
   USER: 'Cá nhân',
   ORGANIZATION: 'Tổ chức',
+};
+
+/** `AgreementType`: what kind of operating right an agreement grants. */
+export const VEHICLE_AGREEMENT_TYPE_LABELS: Readonly<
+  Record<VehicleAgreementType, string>
+> = {
+  OWNER_OPERATED: 'Chủ xe tự khai thác',
+  LEASE: 'Cho thuê xe',
+  AFFILIATION: 'Liên kết khai thác',
+  SERVICE_CONTRACT: 'Dịch vụ vận tải',
+};
+
+/**
+ * `AgreementStatus` of an operating agreement, as of today. Display only: an
+ * `ACTIVE` agreement never proves that the signed-in user may open the vehicle.
+ */
+export const VEHICLE_AGREEMENT_STATUS_LABELS: Readonly<
+  Record<VehicleAgreementStatus, string>
+> = {
+  DRAFT: 'Bản nháp',
+  PENDING_VERIFICATION: 'Chờ xác minh',
+  ACTIVE: 'Đang hiệu lực',
+  EXPIRED: 'Hết hạn',
+  TERMINATED: 'Đã chấm dứt',
+  REJECTED: 'Bị từ chối',
+};
+
+export const VEHICLE_AGREEMENT_STATUS_SEVERITIES: Readonly<
+  Record<VehicleAgreementStatus, StatusSeverity>
+> = {
+  DRAFT: 'secondary',
+  PENDING_VERIFICATION: 'info',
+  ACTIVE: 'success',
+  EXPIRED: 'warn',
+  TERMINATED: 'secondary',
+  REJECTED: 'danger',
 };
 
 /** `TransmissionType` codes. */

@@ -1,0 +1,177 @@
+:host {
+  display: block;
+}
+
+.form,
+.result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-6);
+  max-width: 48rem;
+}
+
+.section,
+.result {
+  min-width: 0;
+  margin: 0;
+  padding: var(--fp-space-6);
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  h2 {
+    margin: 0 0 var(--fp-space-4);
+    font-size: var(--fp-font-size-base);
+    font-weight: var(--fp-font-weight-semibold);
+  }
+}
+
+// Floated, a legend sits inside the box instead of on its border.
+legend {
+  float: left;
+  width: 100%;
+  margin-bottom: var(--fp-space-4);
+  padding: 0;
+  font-weight: var(--fp-font-weight-semibold);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.grid {
+  display: grid;
+  clear: both;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fp-space-4) var(--fp-space-6);
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-1);
+  min-width: 0;
+
+  > label {
+    font-weight: var(--fp-font-weight-semibold);
+  }
+
+  input,
+  select {
+    width: 100%;
+  }
+
+  select {
+    padding-right: 2.25rem;
+    cursor: pointer;
+    appearance: none;
+    background: var(--fp-color-surface)
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+      no-repeat right 0.75rem center / 1rem;
+  }
+}
+
+.required {
+  color: var(--fp-color-danger);
+}
+
+.hint,
+.trace {
+  margin: 0;
+  color: var(--fp-color-text-muted);
+  font-size: var(--fp-font-size-xs);
+}
+
+.failure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-2);
+  padding: var(--fp-space-3) var(--fp-space-4);
+  color: var(--fp-color-danger);
+  background: var(--fp-color-danger-soft);
+  border: 1px solid var(--fp-color-danger);
+  border-radius: var(--fp-radius-md);
+  margin-bottom: var(--fp-space-4);
+
+  p {
+    margin: 0;
+  }
+}
+
+.result h2 {
+  display: flex;
+  gap: var(--fp-space-2);
+  align-items: center;
+  margin: 0;
+  color: var(--fp-color-primary);
+  font-size: var(--fp-font-size-lg);
+}
+
+.uncertain h2 {
+  color: var(--fp-color-text);
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fp-space-3) var(--fp-space-6);
+  margin: 0 0 var(--fp-space-3);
+
+  dt {
+    color: var(--fp-color-text-muted);
+    font-size: var(--fp-font-size-sm);
+  }
+
+  dd {
+    margin: 0;
+    font-weight: var(--fp-font-weight-semibold);
+    overflow-wrap: anywhere;
+  }
+}
+
+.note {
+  margin: 0;
+}
+
+.candidates {
+  margin: 0;
+  padding-left: var(--fp-space-6);
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-3);
+  justify-content: flex-end;
+}
+
+// Phones and narrow tablets: one column, full-width actions.
+@media (max-width: 48rem) {
+  .section,
+  .result {
+    padding: var(--fp-space-4);
+  }
+
+  .grid,
+  .summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .form-actions {
+    flex-direction: column-reverse;
+
+    > * {
+      justify-content: center;
+      width: 100%;
+    }
+  }
+}

@@ -113,56 +113,102 @@
       <span pButtonLabel>Tải lại danh mục</span>
     </button>
   </p>
+  } @if (canReadAgreements()) {
+  <nav class="tabs" aria-label="Mục của phương tiện">
+    <a
+      class="tab"
+      data-tab="overview"
+      [routerLink]="[]"
+      [state]="editState"
+      [class.active]="!agreementsShown()"
+      [attr.aria-current]="agreementsShown() ? null : 'page'"
+      >Thông tin</a
+    >
+    <a
+      class="tab"
+      data-tab="agreements"
+      [routerLink]="[]"
+      [queryParams]="agreementsTabParams()"
+      [state]="editState"
+      [class.active]="agreementsShown()"
+      [attr.aria-current]="agreementsShown() ? 'page' : null"
+      >Hợp đồng khai thác</a
+    >
+  </nav>
+  } @if (agreementsShown()) { @if (canCreateAgreement()) {
+  <div class="agreement-actions">
+    <a
+      pButton
+      class="create-agreement"
+      [routerLink]="['agreements', 'new']"
+      [state]="createAgreementState()"
+    >
+      <i class="pi pi-plus" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Tạo hợp đồng khai thác</span>
+    </a>
+  </div>
+  }
+  <fp-vehicle-agreements-panel
+    [vehicleId]="vehicle()?.id ?? ''"
+    [query]="agreementQuery()"
+    [navigationState]="editState"
+    (queryChange)="changeAgreementQuery($event)"
+  />
   }
 
-  <div class="sections">
-    @for (section of sections(); track section.id) {
-    <section
-      class="card"
-      [attr.data-section]="section.id"
-      [attr.aria-labelledby]="'fp-vehicle-' + section.id"
-    >
-      <h2 [id]="'fp-vehicle-' + section.id">{{ section.title }}</h2>
-      <dl class="fields">
-        @for (field of section.fields; track field.label) {
-        <div class="field">
-          <dt>{{ field.label }}</dt>
-          <dd>
-            @if (field.value === null) {
-            <span class="empty">Chưa cập nhật</span>
-            } @else if (field.status; as status) {
-            <fp-ui-status-tag
-              [status]="status.code"
-              [label]="field.value"
-              [severity]="status.severity"
-            />
-            } @else if (field.code) {
-            <code>{{ field.value }}</code>
-            } @else { {{ field.value }} }
-          </dd>
-        </div>
-        }
-      </dl>
-    </section>
+  <!-- Hidden, not removed, on the agreements tab: an ownership change under
+  way keeps its state. -->
+  <div class="overview" [hidden]="agreementsShown()">
+    <div class="sections">
+      @for (section of sections(); track section.id) {
+      <section
+        class="card"
+        [attr.data-section]="section.id"
+        [attr.aria-labelledby]="'fp-vehicle-' + section.id"
+      >
+        <h2 [id]="'fp-vehicle-' + section.id">{{ section.title }}</h2>
+        <dl class="fields">
+          @for (field of section.fields; track field.label) {
+          <div class="field">
+            <dt>{{ field.label }}</dt>
+            <dd>
+              @if (field.value === null) {
+              <span class="empty">Chưa cập nhật</span>
+              } @else if (field.status; as status) {
+              <fp-ui-status-tag
+                [status]="status.code"
+                [label]="field.value"
+                [severity]="status.severity"
+              />
+              } @else if (field.code) {
+              <code>{{ field.value }}</code>
+              } @else { {{ field.value }} }
+            </dd>
+          </div>
+          }
+        </dl>
+      </section>
+      }
+    </div>
+
+    @if (vehicle(); as vehicle) {
+    <fp-vehicle-ownership-panel
+      [vehicleId]="vehicle.id"
+      [(historyPage)]="ownershipHistoryPage"
+      [claimAllowed]="canClaimOwnership()"
+      [withdrawAllowed]="canWithdrawOwnership()"
+      [transferAllowed]="canTransferOwnership()"
+      [vehicleLabel]="vehicle.licensePlate"
+      [claimNotice]="ownershipClaimNotice()"
+      (claimSettled)="ownershipClaimSettled($event)"
+      (claimBusy)="ownershipClaimBusyChanged($event)"
+      [reconciling]="ownershipReconciling()"
+      (reconcileRequested)="reconcileOwnershipClaim()"
+      (reconciled)="ownershipReconciled()"
+    />
     }
   </div>
-
-  @if (vehicle(); as vehicle) {
-  <fp-vehicle-ownership-panel
-    [vehicleId]="vehicle.id"
-    [(historyPage)]="ownershipHistoryPage"
-    [claimAllowed]="canClaimOwnership()"
-    [withdrawAllowed]="canWithdrawOwnership()"
-    [transferAllowed]="canTransferOwnership()"
-    [vehicleLabel]="vehicle.licensePlate"
-    [claimNotice]="ownershipClaimNotice()"
-    (claimSettled)="ownershipClaimSettled($event)"
-    (claimBusy)="ownershipClaimBusyChanged($event)"
-    [reconciling]="ownershipReconciling()"
-    (reconcileRequested)="reconcileOwnershipClaim()"
-    (reconciled)="ownershipReconciled()"
-  />
-  } } } } @if (statusDialog(); as dialog) {
+  } } } @if (statusDialog(); as dialog) {
   <fp-ui-confirm-dialog
     [open]="true"
     [heading]="dialog.action.heading"

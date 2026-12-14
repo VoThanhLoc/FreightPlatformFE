@@ -7,13 +7,18 @@ import { TestBed } from '@angular/core/testing';
 import {
   aPage,
   aVehicle,
+  aVehicleAgreement,
   aVehicleOwnership,
   aVehicleSummary,
   someVehicleMasterData,
 } from '@freight-platform/models/testing';
 import {
+  CreateVehicleAgreementRequest,
+  MyVehicleAgreementListQuery,
   RegisterVehicleRequest,
   TransferVehicleOwnershipRequest,
+  VEHICLE_AGREEMENT_REASON_MAX_LENGTH,
+  VehicleAgreementErrorCodes,
   VehicleOwnershipErrorCodes,
 } from '@freight-platform/models';
 import { firstValueFrom } from 'rxjs';
@@ -860,6 +865,513 @@ describe('VehiclesApi', () => {
           transferDate: '2026-12-10',
         };
       }
+    });
+  });
+
+  describe('operating agreements', () => {
+    const AGREEMENT = '0193a8c0-0000-7000-8000-0000000000e1';
+    const ORG = '0193a8c0-0000-7000-8000-0000000000c1';
+    const OPERATOR = '0193a8c0-0000-7000-8000-0000000000a9';
+    const agreements = `${base}/api/vehicles/${VEHICLE}/operating-agreements`;
+    const one = `${agreements}/${AGREEMENT}`;
+    const mine = `${base}/api/vehicle-operating-agreements`;
+
+    /** Answers the only open request with an error; returns it as caught. */
+    async function failWith(
+      source: Promise<unknown>,
+      url: string,
+      status: number,
+      errorCode?: string,
+    ) {
+      backend
+        .expectOne((r) => r.urlWithParams === url)
+        .flush(
+          { status, errorCode, traceId: 't-agr' },
+          { status, statusText: 'Error' },
+        );
+      const error = await source.catch((e: unknown) => e);
+      // Never sent again by the service.
+      backend.expectNone(() => true);
+      return toApiError(error);
+    }
+
+    it('requests nothing until a result is subscribed', () => {
+      api.createAgreement(VEHICLE, {
+        agreementType: 'OWNER_OPERATED',
+        startDate: '2026-12-15',
+      });
+      api.listAgreements(VEHICLE);
+      api.getAgreement(VEHICLE, AGREEMENT);
+      api.submitAgreement(VEHICLE, AGREEMENT);
+      api.terminateAgreement(VEHICLE, AGREEMENT);
+      api.listMyAgreements();
+      backend.expectNone(() => true);
+    });
+
+    describe('createAgreement', () => {
+      const lease: CreateVehicleAgreementRequest = {
+        agreementType: 'LEASE',
+        operatorType: 'ORGANIZATION',
+        operatorOrganizationId: ORG,
+        startDate: '2026-12-15',
+        endDate: '2027-12-14',
+        agreementDocumentId: '0193a8c0-0000-7000-8000-0000000000d1',
+      };
+      const service: CreateVehicleAgreementRequest = {
+        agreementType: 'SERVICE_CONTRACT',
+        operatorType: 'USER',
+        operatorUserId: OPERATOR,
+        startDate: '2026-12-15',
+      };
+
+      it.each([
+        ['an organization operator', lease],
+        ['a user operator', service],
+      ])(
+        'posts the agreement with %s as given and returns the 201 draft',
+        async (_, body) => {
+          const draft = aVehicleAgreement({
+            agreementType: body.agreementType,
+          });
+          const result = firstValueFrom(api.createAgreement(VEHICLE, body));
+          const request = backend.expectOne(agreements);
+          expect(request.request.method).toBe('POST');
+          expect(request.request.body).toEqual(body);
+          request.flush(draft, { status: 201, statusText: 'Created' });
+          expect(await result).toEqual(draft);
+        },
+      );
+
+      it('sends no operator field at all for OWNER_OPERATED', () => {
+        api
+          .createAgreement(VEHICLE, {
+            agreementType: 'OWNER_OPERATED',
+            startDate: '2026-12-15',
+          })
+          .subscribe();
+        const request = backend.expectOne(agreements);
+        const body = request.request.body as Record<string, unknown>;
+        expect(body).toEqual({
+          agreementType: 'OWNER_OPERATED',
+          startDate: '2026-12-15',
+        });
+        for (const key of [
+          'operatorType',
+          'operatorUserId',
+          'operatorOrganizationId',
+        ]) {
+          expect(key in body).toBe(false);
+        }
+        // Serialized, nothing is added either.
+        expect(JSON.parse(request.request.serializeBody() as string)).toEqual(
+          body,
+        );
+        request.flush(
+          aVehicleAgreement({
+            agreementType: 'OWNER_OPERATED',
+            operatorType: 'USER',
+            operatorUserId: '0193a8c0-0000-7000-8000-0000000000a1',
+            operatorOrganizationId: null,
+          }),
+          { status: 201, statusText: 'Created' },
+        );
+      });
+
+      it('sends the dates as the DateOnly strings given, and explicit nulls as given', () => {
+        const body: CreateVehicleAgreementRequest = {
+          agreementType: 'AFFILIATION',
+          operatorType: 'ORGANIZATION',
+          operatorOrganizationId: ORG,
+          operatorUserId: null,
+          startDate: '2026-12-15',
+          endDate: null,
+          agreementDocumentId: null,
+        };
+        api.createAgreement(VEHICLE, body).subscribe();
+        const request = backend.expectOne(agreements);
+        expect(request.request.body).toEqual(body);
+        expect(
+          JSON.parse(request.request.serializeBody() as string),
+        ).toMatchObject({ startDate: '2026-12-15', endDate: null });
+        request.flush(aVehicleAgreement(), {
+          status: 201,
+          statusText: 'Created',
+        });
+      });
+
+      it.each([
+        [400, VehicleAgreementErrorCodes.TypeInvalid],
+        [400, VehicleAgreementErrorCodes.PartyTypeInvalid],
+        [400, VehicleAgreementErrorCodes.PartyNotFound],
+        [400, VehicleAgreementErrorCodes.DocumentNotUsable],
+        [403, 'Vehicle.Forbidden'],
+        [404, 'Vehicle.NotFound'],
+        [409, 'Vehicle.ConcurrentModification'],
+        [422, VehicleAgreementErrorCodes.OwnershipNotVerified],
+        [422, VehicleAgreementErrorCodes.OperatorInvalid],
+        [422, VehicleAgreementErrorCodes.DatesInvalid],
+        [422, VehicleAgreementErrorCodes.StartsBeforeOwnership],
+        [422, 'Vehicle.PartyNotActive'],
+        [422, 'Vehicle.Decommissioned'],
+      ])('passes on %s %s and never sends it again', async (status, code) => {
+        expect(
+          await failWith(
+            firstValueFrom(api.createAgreement(VEHICLE, lease)),
+            agreements,
+            status,
+            code,
+          ),
+        ).toMatchObject({ status, errorCode: code, traceId: 't-agr' });
+      });
+
+      it('passes on a 5xx and a network failure once: the outcome is unknown', async () => {
+        const failed = firstValueFrom(api.createAgreement(VEHICLE, lease));
+        backend
+          .expectOne(agreements)
+          .flush(null, { status: 503, statusText: 'Unavailable' });
+        expect(toApiError(await failed.catch((e: unknown) => e))).toMatchObject(
+          { status: 503 },
+        );
+
+        const lost = firstValueFrom(api.createAgreement(VEHICLE, lease));
+        backend.expectOne(agreements).error(new ProgressEvent('error'));
+        expect(toApiError(await lost.catch((e: unknown) => e))).toMatchObject({
+          status: 0,
+        });
+        backend.expectNone(() => true);
+      });
+    });
+
+    describe('listAgreements', () => {
+      it('gets the vehicle agreements with no parameters by default', async () => {
+        const page = aPage([
+          aVehicleAgreement({ status: 'ACTIVE' }),
+          aVehicleAgreement({ status: 'TERMINATED' }),
+        ]);
+        const result = firstValueFrom(api.listAgreements(VEHICLE));
+        const request = backend.expectOne(agreements);
+        expect(request.request.method).toBe('GET');
+        expect(request.request.params.keys()).toEqual([]);
+        request.flush(page);
+        expect(await result).toEqual(page);
+      });
+
+      it('sends status, page and pageSize with their backend names', () => {
+        api
+          .listAgreements(VEHICLE, {
+            status: 'PENDING_VERIFICATION',
+            page: 2,
+            pageSize: 50,
+          })
+          .subscribe();
+        const { request, params } = pending(agreements);
+        expect(params).toEqual({
+          status: ['PENDING_VERIFICATION'],
+          page: ['2'],
+          pageSize: ['50'],
+        });
+        request.flush(aPage([]));
+      });
+
+      it('leaves out what is undefined, null or empty, and keeps a zero page', () => {
+        api
+          .listAgreements(VEHICLE, {
+            status: undefined,
+            page: null as unknown as number,
+            pageSize: 5,
+          })
+          .subscribe();
+        const first = pending(agreements);
+        expect(first.params).toEqual({ pageSize: ['5'] });
+        first.request.flush(aPage([]));
+
+        api
+          .listAgreements(VEHICLE, {
+            status: '' as unknown as 'ACTIVE',
+            page: 0,
+          })
+          .subscribe({ error: () => null });
+        const second = pending(agreements);
+        expect(second.params).toEqual({ page: ['0'] });
+        second.request.flush(null, { status: 400, statusText: 'Bad Request' });
+      });
+
+      it('reads an empty list as an empty page', async () => {
+        const result = firstValueFrom(api.listAgreements(VEHICLE));
+        backend.expectOne(agreements).flush(aPage([]));
+        expect((await result).items).toEqual([]);
+      });
+
+      it.each([
+        [
+          `${agreements}?status=SIGNED`,
+          400,
+          'Agreement.StatusInvalid',
+          'SIGNED',
+        ],
+        [`${agreements}?page=0`, 400, 'Paging.Invalid', undefined],
+        [agreements, 403, 'Vehicle.Forbidden', undefined],
+        [agreements, 404, 'Vehicle.NotFound', undefined],
+      ])('passes on %s → %s %s', async (url, status, code, statusFilter) => {
+        const filter =
+          statusFilter !== undefined
+            ? { status: statusFilter as 'ACTIVE' }
+            : url.endsWith('page=0')
+              ? { page: 0 }
+              : {};
+        expect(
+          await failWith(
+            firstValueFrom(api.listAgreements(VEHICLE, filter)),
+            url,
+            status,
+            code,
+          ),
+        ).toMatchObject({ status, errorCode: code });
+      });
+    });
+
+    describe('getAgreement', () => {
+      it('gets one agreement and returns the AgreementDto unchanged', async () => {
+        const agreement = aVehicleAgreement({
+          id: AGREEMENT,
+          status: 'ACTIVE',
+        });
+        const result = firstValueFrom(api.getAgreement(VEHICLE, AGREEMENT));
+        const request = backend.expectOne(one);
+        expect(request.request.method).toBe('GET');
+        expect(request.request.params.keys()).toEqual([]);
+        request.flush(agreement);
+        expect(await result).toEqual(agreement);
+      });
+
+      it.each([true, false])(
+        'passes canTerminate=%s on as the API computed it, for list items too',
+        async (canTerminate) => {
+          const agreement = aVehicleAgreement({
+            id: AGREEMENT,
+            status: 'ACTIVE',
+            canTerminate,
+          });
+          const one$ = firstValueFrom(api.getAgreement(VEHICLE, AGREEMENT));
+          backend.expectOne(one).flush(agreement);
+          expect((await one$).canTerminate).toBe(canTerminate);
+
+          const list$ = firstValueFrom(api.listAgreements(VEHICLE));
+          backend.expectOne(agreements).flush(aPage([agreement]));
+          expect((await list$).items[0].canTerminate).toBe(canTerminate);
+        },
+      );
+
+      it.each([
+        [403, 'Vehicle.Forbidden'],
+        [404, VehicleAgreementErrorCodes.NotFound],
+        [404, 'Vehicle.NotFound'],
+      ])('passes on %s %s', async (status, code) => {
+        expect(
+          await failWith(
+            firstValueFrom(api.getAgreement(VEHICLE, AGREEMENT)),
+            one,
+            status,
+            code,
+          ),
+        ).toMatchObject({ status, errorCode: code });
+      });
+    });
+
+    describe('submitAgreement', () => {
+      it('posts no body to …/{agreementId}/submit and returns the 200 agreement', async () => {
+        const submitted = aVehicleAgreement({
+          id: AGREEMENT,
+          status: 'PENDING_VERIFICATION',
+          submittedAt: '2026-12-11T09:00:00+00:00',
+        });
+        const result = firstValueFrom(api.submitAgreement(VEHICLE, AGREEMENT));
+        const request = backend.expectOne(`${one}/submit`);
+        expect(request.request.method).toBe('POST');
+        expect(request.request.body).toBeNull();
+        request.flush(submitted);
+        expect(await result).toEqual(submitted);
+      });
+
+      it.each([
+        [403, 'Vehicle.Forbidden'],
+        [404, VehicleAgreementErrorCodes.NotFound],
+        [409, 'Vehicle.ConcurrentModification'],
+        [422, VehicleAgreementErrorCodes.NotDraft],
+        [422, VehicleAgreementErrorCodes.AlreadyEnded],
+        [422, VehicleAgreementErrorCodes.Conflict],
+        [422, 'Vehicle.PartyNotActive'],
+        [422, 'Vehicle.Decommissioned'],
+      ])('passes on %s %s and never sends it again', async (status, code) => {
+        expect(
+          await failWith(
+            firstValueFrom(api.submitAgreement(VEHICLE, AGREEMENT)),
+            `${one}/submit`,
+            status,
+            code,
+          ),
+        ).toMatchObject({ status, errorCode: code });
+      });
+    });
+
+    describe('terminateAgreement', () => {
+      const url = `${one}/terminate`;
+
+      it('posts { reason } to …/{agreementId}/terminate and returns the 200 agreement', async () => {
+        const terminated = aVehicleAgreement({
+          id: AGREEMENT,
+          status: 'TERMINATED',
+          terminatedAt: '2026-12-12T09:00:00+00:00',
+          terminationReason: 'Hết nhu cầu khai thác',
+        });
+        const result = firstValueFrom(
+          api.terminateAgreement(VEHICLE, AGREEMENT, {
+            reason: 'Hết nhu cầu khai thác',
+          }),
+        );
+        const request = backend.expectOne(url);
+        expect(request.request.method).toBe('POST');
+        expect(request.request.body).toEqual({
+          reason: 'Hết nhu cầu khai thác',
+        });
+        request.flush(terminated);
+        expect(await result).toEqual(terminated);
+      });
+
+      it('sends {} without a reason (the API requires a body), and a null reason as given', () => {
+        api.terminateAgreement(VEHICLE, AGREEMENT).subscribe();
+        const bare = backend.expectOne(url);
+        expect(bare.request.body).toEqual({});
+        bare.flush(aVehicleAgreement({ status: 'TERMINATED' }));
+
+        api
+          .terminateAgreement(VEHICLE, AGREEMENT, { reason: null })
+          .subscribe();
+        const nulled = backend.expectOne(url);
+        expect(nulled.request.body).toEqual({ reason: null });
+        nulled.flush(aVehicleAgreement({ status: 'TERMINATED' }));
+      });
+
+      it('sends a reason as typed: the API checks its length', () => {
+        const long = 'x'.repeat(VEHICLE_AGREEMENT_REASON_MAX_LENGTH + 1);
+        api
+          .terminateAgreement(VEHICLE, AGREEMENT, { reason: long })
+          .subscribe({ error: () => null });
+        const request = backend.expectOne(url);
+        expect(request.request.body).toEqual({ reason: long });
+        request.flush(
+          { status: 422, errorCode: VehicleAgreementErrorCodes.ReasonInvalid },
+          { status: 422, statusText: 'Unprocessable Entity' },
+        );
+      });
+
+      it.each([
+        [403, 'Vehicle.Forbidden'],
+        [404, VehicleAgreementErrorCodes.NotFound],
+        [404, 'Vehicle.NotFound'],
+        [409, 'Vehicle.ConcurrentModification'],
+        [422, VehicleAgreementErrorCodes.NotTerminable],
+        [422, VehicleAgreementErrorCodes.ReasonInvalid],
+        [422, 'Vehicle.PartyNotActive'],
+        [422, 'Vehicle.Decommissioned'],
+        [500, undefined],
+      ])('passes on %s %s and never sends it again', async (status, code) => {
+        expect(
+          await failWith(
+            firstValueFrom(api.terminateAgreement(VEHICLE, AGREEMENT)),
+            url,
+            status,
+            code,
+          ),
+        ).toMatchObject({ status });
+      });
+    });
+
+    describe('listMyAgreements', () => {
+      it('gets /api/vehicle-operating-agreements with no parameters by default', async () => {
+        const page = aPage([
+          aVehicleAgreement({
+            vehicleCode: 'VH-000001',
+            licensePlate: '51C12345',
+          }),
+        ]);
+        const result = firstValueFrom(api.listMyAgreements());
+        const request = backend.expectOne(mine);
+        expect(request.request.method).toBe('GET');
+        expect(request.request.params.keys()).toEqual([]);
+        request.flush(page);
+        const answer = await result;
+        expect(answer).toEqual(page);
+        expect(answer.items[0]).toMatchObject({
+          vehicleCode: 'VH-000001',
+          licensePlate: '51C12345',
+        });
+      });
+
+      it('sends role, status, page and pageSize with their backend names', () => {
+        api
+          .listMyAgreements({
+            role: 'OPERATOR',
+            status: 'ACTIVE',
+            page: 3,
+            pageSize: 10,
+          })
+          .subscribe();
+        const { request, params } = pending(mine);
+        expect(params).toEqual({
+          role: ['OPERATOR'],
+          status: ['ACTIVE'],
+          page: ['3'],
+          pageSize: ['10'],
+        });
+        request.flush(aPage([]));
+      });
+
+      it('leaves out what is not set', () => {
+        api.listMyAgreements({ role: 'OWNER', status: undefined }).subscribe();
+        const { request, params } = pending(mine);
+        expect(params).toEqual({ role: ['OWNER'] });
+        request.flush(aPage([]));
+      });
+
+      it.each([
+        [`${mine}?role=DRIVER`, 'Agreement.RoleInvalid', { role: 'DRIVER' }],
+        [`${mine}?status=X`, 'Agreement.StatusInvalid', { status: 'X' }],
+        [`${mine}?pageSize=101`, 'Paging.Invalid', { pageSize: 101 }],
+      ])('passes on 400 for %s', async (url, code, filter) => {
+        expect(
+          await failWith(
+            firstValueFrom(
+              api.listMyAgreements(filter as MyVehicleAgreementListQuery),
+            ),
+            url,
+            400,
+            code,
+          ),
+        ).toMatchObject({ status: 400, errorCode: code });
+      });
+    });
+
+    it('encodes both ids as single path segments on every agreement route', () => {
+      const enc = `${base}/api/vehicles/..%2Fx/operating-agreements`;
+      const agr = `${enc}/a%2Fb`;
+      const ignore = { error: () => null };
+      api
+        .createAgreement('../x', {
+          agreementType: 'OWNER_OPERATED',
+          startDate: '2026-12-15',
+        })
+        .subscribe(ignore);
+      api.listAgreements('../x').subscribe(ignore);
+      api.getAgreement('../x', 'a/b').subscribe(ignore);
+      api.submitAgreement('../x', 'a/b').subscribe(ignore);
+      api.terminateAgreement('../x', 'a/b').subscribe(ignore);
+      for (const url of [enc, enc, agr, `${agr}/submit`, `${agr}/terminate`]) {
+        backend
+          .match(url)[0]
+          ?.flush(null, { status: 404, statusText: 'Not Found' });
+      }
+      backend.expectNone(() => true);
     });
   });
 

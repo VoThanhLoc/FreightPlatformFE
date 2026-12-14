@@ -1,0 +1,293 @@
+<div class="picker" data-section="operator-picker">
+  @if (selected(); as selected) {
+  <div class="selected" data-selected>
+    <div class="selected-text">
+      <span class="selected-type">{{ selected.type }}</span>
+      <strong class="selected-name">{{ selected.name }}</strong>
+      @if (selected.detail) {
+      <span class="selected-detail">{{ selected.detail }}</span>
+      }
+    </div>
+    @if (!changing()) {
+    <div class="selected-actions">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        size="small"
+        (click)="change()"
+      >
+        <span pButtonLabel>Đổi</span>
+      </button>
+      <button
+        pButton
+        type="button"
+        [text]="true"
+        size="small"
+        severity="secondary"
+        (click)="clearSelection()"
+      >
+        <span pButtonLabel>Bỏ chọn</span>
+      </button>
+    </div>
+    }
+  </div>
+  } @if (searching()) {
+  <div class="search" role="search">
+    <fieldset class="operator-type">
+      <legend>Bên khai thác là</legend>
+      <label>
+        <input
+          type="radio"
+          [name]="ids.type"
+          value="USER"
+          [checked]="operatorType() === 'USER'"
+          (change)="chooseOperatorType('USER')"
+        />
+        Cá nhân
+      </label>
+      <label>
+        <input
+          type="radio"
+          [name]="ids.type"
+          value="ORGANIZATION"
+          [checked]="operatorType() === 'ORGANIZATION'"
+          (change)="chooseOperatorType('ORGANIZATION')"
+        />
+        Tổ chức
+      </label>
+    </fieldset>
+
+    @if (operatorType() === 'USER') {
+    <p class="hint">
+      Tìm chính xác theo e-mail hoặc số điện thoại đã đăng ký của người dùng.
+      Không tìm theo tên.
+    </p>
+    <div class="row">
+      <label class="field kind" [for]="ids.identifierKind">
+        <span>Tìm theo</span>
+        <select
+          [id]="ids.identifierKind"
+          (change)="chooseIdentifierKind($event)"
+        >
+          <option value="email" [selected]="identifierKind() === 'email'">
+            E-mail
+          </option>
+          <option value="phone" [selected]="identifierKind() === 'phone'">
+            Số điện thoại
+          </option>
+        </select>
+      </label>
+      <label class="field grow" [for]="ids.identifier">
+        <span
+          >{{ identifierKind() === 'email' ? 'E-mail' : 'Số điện thoại' }}</span
+        >
+        <input
+          [id]="ids.identifier"
+          [type]="identifierKind() === 'email' ? 'email' : 'tel'"
+          [attr.inputmode]="identifierKind() === 'email' ? 'email' : 'tel'"
+          autocomplete="off"
+          [attr.maxlength]="maxLength()"
+          [attr.placeholder]="
+                identifierKind() === 'email'
+                  ? 'ten@congty.vn'
+                  : '+84901234567'
+              "
+          [value]="identifier()"
+          [attr.aria-invalid]="inputError() ? true : null"
+          [attr.aria-describedby]="
+                inputError() ? fieldErrorId(ids.identifier) : null
+              "
+          (input)="typeIdentifier($event)"
+          (keydown.enter)="searchOnEnter($event)"
+        />
+        <fp-ui-field-error
+          [fieldId]="ids.identifier"
+          [message]="inputError()"
+        />
+      </label>
+    </div>
+    } @else {
+    <p class="hint">
+      Tìm tổ chức đang hoạt động theo mã (phần đầu) hoặc tên tổ chức.
+    </p>
+    <div class="row">
+      <label class="field grow" [for]="ids.search">
+        <span>Mã hoặc tên tổ chức</span>
+        <input
+          [id]="ids.search"
+          type="search"
+          autocomplete="off"
+          maxlength="100"
+          [value]="searchText()"
+          [attr.aria-invalid]="inputError() ? true : null"
+          [attr.aria-describedby]="
+                inputError() ? fieldErrorId(ids.search) : null
+              "
+          (input)="typeSearch($event)"
+          (keydown.enter)="searchOnEnter($event)"
+        />
+        <fp-ui-field-error [fieldId]="ids.search" [message]="inputError()" />
+      </label>
+      <label class="field kind" [for]="ids.organizationType">
+        <span>Loại tổ chức</span>
+        <select
+          [id]="ids.organizationType"
+          (change)="chooseOrganizationType($event)"
+        >
+          <option value="" [selected]="organizationType() === null">
+            Tất cả
+          </option>
+          @for (option of organizationTypes; track option.value) {
+          <option
+            [value]="option.value"
+            [selected]="organizationType() === option.value"
+          >
+            {{ option.label }}
+          </option>
+          }
+        </select>
+      </label>
+    </div>
+    }
+
+    <div class="actions">
+      <button
+        pButton
+        type="button"
+        [loading]="busy()"
+        (click)="search()"
+        data-action="search"
+      >
+        <i class="pi pi-search" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Tìm</span>
+      </button>
+      @if (changing()) {
+      <button
+        pButton
+        type="button"
+        [text]="true"
+        severity="secondary"
+        (click)="keepCurrent()"
+      >
+        <span pButtonLabel>Giữ lựa chọn hiện tại</span>
+      </button>
+      }
+    </div>
+
+    <div
+      class="results"
+      [id]="ids.results"
+      aria-live="polite"
+      [attr.aria-busy]="busy()"
+    >
+      @if (busy() && !organizations()) {
+      <p class="status" data-state="loading">Đang tìm…</p>
+      } @if (foundUser(); as user) {
+      <ul class="options" data-state="user">
+        <li class="option" [class.is-owner]="user.owner">
+          <div class="option-text">
+            <strong>{{ user.fullName }}</strong>
+            @if (user.owner) {
+            <span class="owner-note">{{ messages.ownerNote }}</span>
+            }
+          </div>
+          <button
+            pButton
+            type="button"
+            size="small"
+            [outlined]="true"
+            [disabled]="user.owner"
+            [attr.aria-label]="'Chọn ' + user.fullName"
+            (click)="pickUser(user)"
+          >
+            <span pButtonLabel>Chọn</span>
+          </button>
+        </li>
+      </ul>
+      } @if (state().kind === 'user-not-found') {
+      <p class="status" data-state="not-found">{{ messages.userNotFound }}</p>
+      } @if (organizations(); as page) { @if (page.items.length === 0) {
+      <p class="status" data-state="empty">{{ messages.noOrganizations }}</p>
+      } @else {
+      <p class="count">Tìm thấy {{ page.totalCount }} tổ chức</p>
+      <ul class="options" data-state="organizations">
+        @for (organization of page.items; track organization.id) {
+        <li class="option" [class.is-owner]="organization.owner">
+          <div class="option-text">
+            <strong>{{ organization.organizationName }}</strong>
+            <span class="option-detail"
+              >{{ organization.organizationCode }} · {{ organization.typeLabel
+              }}</span
+            >
+            @if (organization.owner) {
+            <span class="owner-note">{{ messages.ownerNote }}</span>
+            }
+          </div>
+          <button
+            pButton
+            type="button"
+            size="small"
+            [outlined]="true"
+            [disabled]="organization.owner || busy()"
+            [attr.aria-label]="
+                      'Chọn ' + organization.organizationName
+                    "
+            (click)="pickOrganization(organization)"
+          >
+            <span pButtonLabel>Chọn</span>
+          </button>
+        </li>
+        }
+      </ul>
+      @if (page.totalPages > 1) {
+      <nav class="pager" aria-label="Trang kết quả tìm tổ chức">
+        <button
+          pButton
+          type="button"
+          size="small"
+          [text]="true"
+          [attr.aria-disabled]="busy() || page.page <= 1"
+          [disabled]="page.page <= 1"
+          (click)="goToPage(page.page - 1)"
+        >
+          <span pButtonLabel>Trang trước</span>
+        </button>
+        <span class="pager-status"
+          >Trang {{ page.page }} / {{ page.totalPages }}</span
+        >
+        <button
+          pButton
+          type="button"
+          size="small"
+          [text]="true"
+          [attr.aria-disabled]="busy() || page.page >= page.totalPages"
+          [disabled]="page.page >= page.totalPages"
+          (click)="goToPage(page.page + 1)"
+        >
+          <span pButtonLabel>Trang sau</span>
+        </button>
+      </nav>
+      } } } @if (failure(); as failure) {
+      <div class="failure" role="alert" [attr.data-kind]="failure.kind">
+        <p>{{ failure.message }}</p>
+        @if (failure.error.traceId) {
+        <p class="trace">Mã tra cứu: {{ failure.error.traceId }}</p>
+        } @if (failure.retryable) {
+        <button
+          pButton
+          type="button"
+          size="small"
+          [outlined]="true"
+          (click)="retry()"
+        >
+          <i class="pi pi-refresh" pButtonIcon aria-hidden="true"></i>
+          <span pButtonLabel>Thử lại</span>
+        </button>
+        }
+      </div>
+      }
+    </div>
+  </div>
+  }
+</div>

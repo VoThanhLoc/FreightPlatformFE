@@ -22,6 +22,7 @@ import {
   anOrganization,
   aUser,
   aVehicle,
+  aVehicleAgreement,
   aVehicleSummary,
   someTokens,
   someVehicleMasterData,
@@ -755,6 +756,88 @@ describe('Portal routing', () => {
           `Chỉnh sửa phương tiện | ${APP_TITLE}`,
         );
         expect(text('aside a.active')).toBe('Vehicles');
+      });
+
+      it('lazy-loads an operating agreement under its vehicle, named by its type', async () => {
+        const id = '0193a8c0-0000-7000-8000-0000000000f1';
+        const agreementId = '0193a8c0-0000-7000-8000-0000000000e1';
+        await signInAndOpen(`/vehicles/${id}/agreements/${agreementId}`);
+
+        const backend = TestBed.inject(HttpTestingController);
+        let agreement;
+        for (let tick = 0; tick < 50 && !agreement; tick++) {
+          agreement = backend.match(
+            `/api/vehicles/${id}/operating-agreements/${agreementId}`,
+          )[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        agreement?.flush(
+          aVehicleAgreement({
+            id: agreementId,
+            vehicleId: id,
+            agreementType: 'LEASE',
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        expect(
+          page().querySelector('fp-vehicle-agreement-detail-page'),
+        ).not.toBeNull();
+        expect(page().querySelector('fp-vehicle-detail-page')).toBeNull();
+        // The vehicle is read once alongside, only for its permissions (the
+        // submit action): it does not name the vehicle crumb.
+        expect(backend.match(`/api/vehicles/${id}`)).toHaveLength(1);
+        const trail = Array.from(
+          page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+        ).map((item) => item.textContent?.trim());
+        expect(trail).toEqual([
+          'Phương tiện',
+          'Chi tiết phương tiện',
+          'Cho thuê xe',
+        ]);
+        expect(text('main h1')).toBe('Hợp đồng cho thuê xe');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `Hợp đồng khai thác | ${APP_TITLE}`,
+        );
+        expect(text('aside a.active')).toBe('Vehicles');
+      });
+
+      it('lazy-loads agreement creation at /vehicles/:id/agreements/new, not as an agreement id', async () => {
+        const id = '0193a8c0-0000-7000-8000-0000000000f1';
+        await signInAndOpen(`/vehicles/${id}/agreements/new`);
+        const backend = TestBed.inject(HttpTestingController);
+        let vehicle;
+        for (let tick = 0; tick < 50 && !vehicle; tick++) {
+          vehicle = backend.match(`/api/vehicles/${id}`)[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        // Without AGREEMENT.MANAGE: nothing more is read.
+        vehicle?.flush(aVehicle({ id, permissions: [] }));
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        expect(
+          page().querySelector('fp-vehicle-agreement-create-page'),
+        ).not.toBeNull();
+        expect(
+          page().querySelector('fp-vehicle-agreement-detail-page'),
+        ).toBeNull();
+        expect(
+          backend.match((r) => r.url.endsWith('/operating-agreements/new')),
+        ).toHaveLength(0);
+        const trail = Array.from(
+          page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+        ).map((item) => item.textContent?.trim());
+        expect(trail).toEqual([
+          'Phương tiện',
+          'Chi tiết phương tiện',
+          'Tạo hợp đồng khai thác',
+        ]);
+        expect(text('main h1')).toBe('Tạo hợp đồng khai thác');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `Tạo hợp đồng khai thác | ${APP_TITLE}`,
+        );
       });
 
       it('lazy-loads vehicle registration at /vehicles/new, not as a vehicle id', async () => {

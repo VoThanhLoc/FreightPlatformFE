@@ -40,6 +40,28 @@ export default [
             loadComponent: () =>
               import('./vehicle-edit-page').then((m) => m.VehicleEditPage),
           },
+          {
+            // Before 'agreements/:agreementId', which would otherwise match it.
+            path: 'agreements/new',
+            title: 'Tạo hợp đồng khai thác',
+            data: { breadcrumb: 'Tạo hợp đồng khai thác' },
+            loadComponent: () =>
+              import('./vehicle-agreement-create-page').then(
+                (m) => m.VehicleAgreementCreatePage,
+              ),
+          },
+          {
+            // One item in the trail: there is no page at `…/agreements`
+            // (the list is the detail page's agreements tab).
+            path: 'agreements/:agreementId',
+            title: 'Hợp đồng khai thác',
+            // Fallback text: the page shows the agreement type once loaded.
+            data: { breadcrumb: 'Hợp đồng khai thác' },
+            loadComponent: () =>
+              import('./vehicle-agreement-detail-page').then(
+                (m) => m.VehicleAgreementDetailPage,
+              ),
+          },
         ],
       },
     ],

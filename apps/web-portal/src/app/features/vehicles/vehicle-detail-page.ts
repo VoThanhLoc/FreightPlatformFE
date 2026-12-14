@@ -6,7 +6,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Location } from '@angular/common';
 import {
   ActivatedRoute,
@@ -61,6 +61,15 @@ import {
   VEHICLE_STATUS_SEVERITIES,
   vehicleLabelOf,
 } from './vehicle-labels';
+import {
+  parseVehicleAgreementQuery,
+  parseVehicleDetailTab,
+  VEHICLE_AGREEMENT_QUERY_STATE,
+  VehicleAgreementPageQuery,
+  vehicleAgreementQueryParams,
+} from './vehicle-agreement-query';
+import { vehicleAgreementCreateAllowed } from './vehicle-agreement-create';
+import { VehicleAgreementsPanel } from './vehicle-agreements-panel';
 import {
   parseVehicleListQuery,
   VEHICLE_LIST_QUERY_STATE,
@@ -178,6 +187,7 @@ const SEVERITY_OF_OWNERSHIP: Readonly<Record<string, StatusSeverity>> =
     PageContainer,
     RouterLink,
     StatusTag,
+    VehicleAgreementsPanel,
     VehicleOwnershipPanel,
   ],
   templateUrl: './vehicle-detail-page.html',
@@ -187,6 +197,20 @@ const SEVERITY_OF_OWNERSHIP: Readonly<Record<string, StatusSeverity>> =
 export class VehicleDetailPage {
   private readonly api = inject(VehiclesApi);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
+
+  /**
+   * The tab and the agreement list, as kept in the URL (`?tab=agreements`
+   * with `agreementStatus` and `agreementPage`): Back and a link from an
+   * agreement come back to the same list.
+   */
+  private readonly queryParams = toSignal(this.route.queryParamMap, {
+    requireSync: true,
+  });
+  protected readonly agreementQuery = computed(
+    () => parseVehicleAgreementQuery(this.queryParams()),
+    { equal: (a, b) => a.status === b.status && a.page === b.page },
+  );
 
   protected readonly statusMutation = signal<StatusMutation>({ kind: 'idle' });
   protected readonly statusNotice = signal<StatusNotice | null>(null);
@@ -254,6 +278,41 @@ export class VehicleDetailPage {
     const state = this.masterData();
     return state.kind === 'failed' ? state.failure : null;
   });
+  /**
+   * The agreements tab is offered: this answer grants VEHICLES.AGREEMENT.READ
+   * (never inferred from the relation, roles or agreements). Which agreements
+   * are listed is still the API's decision.
+   */
+  protected readonly canReadAgreements = computed(() => {
+    const vehicle = this.vehicle();
+    return (
+      !!vehicle && vehicleAllows(vehicle, VehiclePermissions.AgreementRead)
+    );
+  });
+  /** The agreements tab is shown (asked for in the URL, and offered). */
+  protected readonly agreementsShown = computed(
+    () =>
+      this.canReadAgreements() &&
+      parseVehicleDetailTab(this.queryParams()) === 'agreements',
+  );
+  /** The agreements tab's link: the list in the URL, if any. */
+  protected readonly agreementsTabParams = computed(() =>
+    vehicleAgreementQueryParams(this.agreementQuery()),
+  );
+  /**
+   * Creating an agreement is offered: this answer grants
+   * VEHICLES.AGREEMENT.MANAGE, the vehicle is not decommissioned and its
+   * ownership is VERIFIED (see `vehicleAgreementCreateAllowed`). The create
+   * page reads the verified owner itself; the API decides again.
+   */
+  protected readonly canCreateAgreement = computed(() =>
+    vehicleAgreementCreateAllowed(this.vehicle()),
+  );
+  /** The create page's way back: this list, and the vehicle list. */
+  protected readonly createAgreementState = computed(() => ({
+    ...this.editState,
+    [VEHICLE_AGREEMENT_QUERY_STATE]: this.agreementsTabParams(),
+  }));
   /** The caller may edit this vehicle now (from this answer's permissions). */
   protected readonly canEdit = computed(() => {
     const vehicle = this.vehicle();
@@ -515,6 +574,16 @@ export class VehicleDetailPage {
     vehicleMasterData(this.api, userId$, this.masterDataRetries)
       .pipe(takeUntilDestroyed())
       .subscribe((state) => this.masterData.set(state));
+  }
+
+  /** Another agreement status or page: kept in the URL (a history entry). */
+  protected changeAgreementQuery(query: VehicleAgreementPageQuery): void {
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: vehicleAgreementQueryParams(query),
+      // The vehicle list this page links back to stays with the entry.
+      state: this.editState,
+    });
   }
 
   protected retry(): void {

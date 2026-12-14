@@ -1,7 +1,7 @@
 // Test fixtures for @freight-platform/models (import from
 // `@freight-platform/models/testing` in specs only). Shapes follow the real
 // FreightPlatformBE DTOs: BrowserAuthResponse, UserDto, OrganizationDto, PagedResult,
-// VehicleDto, VehicleSummaryDto, VehicleMasterDataDto, OwnershipDto.
+// VehicleDto, VehicleSummaryDto, VehicleMasterDataDto, OwnershipDto, AgreementDto.
 import { AuthTokens, UserAccount } from './lib/identity';
 import {
   Organization,
@@ -15,6 +15,7 @@ import {
 } from './lib/organizations';
 import {
   Vehicle,
+  VehicleAgreement,
   VehicleMasterData,
   VehicleOwnership,
   VehiclePermissions,
@@ -481,6 +482,45 @@ export function aVehicleOwnership(
     rejectionReason: null,
     createdAt: '2026-12-01T08:00:00+00:00',
     updatedAt: '2026-12-01T08:00:00+00:00',
+    ...overrides,
+  };
+}
+
+/**
+ * An `AgreementDto` as `GET /api/vehicles/{id}/operating-agreements` returns
+ * it: by default a user owner's draft LEASE to an organization operator,
+ * open-ended, never submitted, without a document. `vehicleCode` and
+ * `licensePlate` are null here; the cross-vehicle listing sets them.
+ */
+export function aVehicleAgreement(
+  overrides: Partial<VehicleAgreement> = {},
+): VehicleAgreement {
+  return {
+    id: '0193a8c0-0000-7000-8000-0000000000e1',
+    vehicleId: '0193a8c0-0000-7000-8000-0000000000f1',
+    ownerType: 'USER',
+    ownerUserId: '0193a8c0-0000-7000-8000-0000000000a1',
+    ownerOrganizationId: null,
+    operatorType: 'ORGANIZATION',
+    operatorUserId: null,
+    operatorOrganizationId: '0193a8c0-0000-7000-8000-0000000000c1',
+    agreementType: 'LEASE',
+    exclusiveRights: true,
+    startDate: '2026-12-15',
+    endDate: null,
+    status: 'DRAFT',
+    agreementDocumentId: null,
+    submittedAt: null,
+    verifiedAt: null,
+    verifiedByUserId: null,
+    rejectionReason: null,
+    terminatedAt: null,
+    terminationReason: null,
+    createdAt: '2026-12-10T08:00:00+00:00',
+    updatedAt: '2026-12-10T08:00:00+00:00',
+    vehicleCode: null,
+    licensePlate: null,
+    canTerminate: false,
     ...overrides,
   };
 }

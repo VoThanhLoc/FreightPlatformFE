@@ -1,5 +1,12 @@
 import {
+  VehicleAgreementStatuses,
+  VehicleAgreementTypes,
+} from '@freight-platform/models';
+import {
   formatVehicleDate,
+  VEHICLE_AGREEMENT_STATUS_LABELS,
+  VEHICLE_AGREEMENT_STATUS_SEVERITIES,
+  VEHICLE_AGREEMENT_TYPE_LABELS,
   VEHICLE_OWNERSHIP_CLAIM_TYPE_LABELS,
   VEHICLE_OWNERSHIP_STATUS_LABELS,
   VEHICLE_OWNERSHIP_STATUS_SEVERITIES,
@@ -29,6 +36,37 @@ describe('vehicle ownership labels', () => {
       'Tổ chức',
     );
     expect(vehicleLabelOf(VEHICLE_PARTY_TYPE_LABELS, 'ROBOT')).toBe('ROBOT');
+  });
+});
+
+describe('vehicle operating agreement labels', () => {
+  it('labels every agreement status, in lifecycle order, with a severity each', () => {
+    expect(Object.keys(VEHICLE_AGREEMENT_STATUS_LABELS)).toEqual([
+      ...VehicleAgreementStatuses,
+    ]);
+    expect(VEHICLE_AGREEMENT_STATUS_LABELS).toEqual({
+      DRAFT: 'Bản nháp',
+      PENDING_VERIFICATION: 'Chờ xác minh',
+      ACTIVE: 'Đang hiệu lực',
+      EXPIRED: 'Hết hạn',
+      TERMINATED: 'Đã chấm dứt',
+      REJECTED: 'Bị từ chối',
+    });
+    expect(Object.keys(VEHICLE_AGREEMENT_STATUS_SEVERITIES)).toEqual([
+      ...VehicleAgreementStatuses,
+    ]);
+  });
+
+  it('labels every agreement type, and keeps an unknown one as it is', () => {
+    expect(Object.keys(VEHICLE_AGREEMENT_TYPE_LABELS)).toEqual([
+      ...VehicleAgreementTypes,
+    ]);
+    expect(vehicleLabelOf(VEHICLE_AGREEMENT_TYPE_LABELS, 'LEASE')).toBe(
+      'Cho thuê xe',
+    );
+    expect(vehicleLabelOf(VEHICLE_AGREEMENT_TYPE_LABELS, 'CHARTER')).toBe(
+      'CHARTER',
+    );
   });
 });
 
