@@ -131,3 +131,87 @@ code {
     justify-content: space-between;
   }
 }
+
+.claim-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-2);
+  margin: 0 0 var(--fp-space-4);
+  padding: var(--fp-space-3) var(--fp-space-4);
+  border: 1px solid currentcolor;
+  border-radius: var(--fp-radius-md);
+  overflow-wrap: anywhere;
+
+  p {
+    margin: 0;
+  }
+
+  &.created {
+    color: var(--fp-color-success, var(--fp-color-primary));
+  }
+
+  &.rejected,
+  &.unknown {
+    border-color: var(--fp-color-danger, currentcolor);
+  }
+
+  .reconcile {
+    align-self: flex-start;
+  }
+}
+
+.claim-open {
+  margin-top: var(--fp-space-4);
+}
+
+.claim-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-3);
+  margin-top: var(--fp-space-4);
+  padding-top: var(--fp-space-4);
+  border-top: 1px solid var(--fp-color-border);
+
+  h3 {
+    margin: 0;
+    font-size: var(--fp-font-size-base);
+    font-weight: var(--fp-font-weight-semibold);
+  }
+
+  p {
+    margin: 0;
+  }
+}
+
+.claim-effect {
+  color: var(--fp-color-text-muted);
+}
+
+.claim-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-1);
+  max-width: 20rem;
+
+  input {
+    width: 100%;
+  }
+
+  .required {
+    color: var(--fp-color-danger);
+  }
+
+  .hint {
+    color: var(--fp-color-text-muted);
+  }
+}
+
+.claim-error {
+  color: var(--fp-color-danger, currentcolor);
+}
+
+.claim-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2);
+}

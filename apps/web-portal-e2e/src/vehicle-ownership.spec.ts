@@ -524,3 +524,329 @@ test.describe('fake API: vehicle ownership reads', () => {
     });
   });
 });
+
+test.describe('vehicle ownership claim', () => {
+  const claimButton = (page: Page) =>
+    page.getByRole('button', { name: 'Tạo yêu cầu xác nhận quyền sở hữu' });
+  const dateInput = (page: Page) => page.getByLabel('Ngày bắt đầu sở hữu');
+  const sendButton = (page: Page) =>
+    page.getByRole('button', { name: 'Gửi yêu cầu' });
+  const notice = (page: Page) => current(page).locator('.claim-notice');
+  const ownershipField = (page: Page) =>
+    fieldOf(page.locator('section[data-section="general"]'), 'Xác minh sở hữu');
+
+  async function claim(page: Page, date: string) {
+    await claimButton(page).click();
+    await dateInput(page).fill(date);
+    await sendButton(page).click();
+  }
+
+  test('a manager with OWNERSHIP.MANAGE files a claim; it shows as pending, never as the owner', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, unverified);
+    await expect(records(page)).toHaveCount(1);
+
+    await claim(page, '2026-03-01');
+
+    await expect(notice(page)).toContainText(
+      'Đã tạo yêu cầu xác nhận quyền sở hữu.',
+    );
+    expect(api.ownershipClaimBodies).toEqual([
+      { ownershipStartDate: '2026-03-01', supportingDocumentId: null },
+    ]);
+    // Read again from the API: the vehicle, the current owner, the history.
+    await expect(ownershipField(page)).toHaveText('Chờ xác minh');
+    await expect(records(page)).toHaveCount(2);
+    await expect(
+      records(page).filter({ hasText: 'Chờ xác minh' }),
+    ).toContainText('1 thg 3, 2026');
+    await expect(current(page)).toContainText(
+      'Chưa có chủ sở hữu được xác minh.',
+    );
+    await expect(current(page).locator('.verified')).toHaveCount(0);
+    await expect(claimButton(page)).toHaveCount(0);
+    expect(api.ownershipHistoryQueries).toEqual(['', '']);
+  });
+
+  test('is not offered without OWNERSHIP.MANAGE, even to the managing party', async ({
+    page,
+  }) => {
+    await openVehicle(page, unverified, (api) => {
+      api.vehiclePermissions[user.id] = {
+        [unverified.id]: ['VEHICLES.VEHICLE.READ', 'VEHICLES.VEHICLE.MANAGE'],
+      };
+    });
+    await expect(records(page)).toHaveCount(1);
+    await expect(current(page)).toContainText(
+      'Chưa có chủ sở hữu được xác minh.',
+    );
+    await expect(claimButton(page)).toHaveCount(0);
+  });
+
+  test('is not offered while a claim is pending', async ({ page }) => {
+    await openVehicle(page, unverified, (api) => {
+      api.vehicleDetails[unverified.id] = aVehicle({
+        ...unverified,
+        ownershipStatus: 'PENDING_VERIFICATION',
+      });
+    });
+    await expect(records(page).first().locator('fp-ui-status-tag')).toHaveText(
+      'Chờ xác minh',
+    );
+    await expect(claimButton(page)).toHaveCount(0);
+  });
+
+  test('is not offered with a verified owner, who stays the owner', async ({
+    page,
+  }) => {
+    await openVehicle(page, owned);
+    await expect(current(page).locator('.verified')).toHaveText('Đã xác minh');
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await expect(claimButton(page)).toHaveCount(0);
+  });
+
+  test('cannot send a missing or future date', async ({ page }) => {
+    const api = await openVehicle(page, unverified);
+    await claimButton(page).click();
+
+    await sendButton(page).click();
+    await expect(current(page).locator('.field-error')).toHaveText(
+      'Vui lòng chọn ngày bắt đầu sở hữu.',
+    );
+    await dateInput(page).fill('2099-01-01');
+    await sendButton(page).click();
+    await expect(current(page).locator('.field-error')).toHaveText(
+      'Ngày bắt đầu sở hữu không được ở tương lai (theo giờ UTC).',
+    );
+    await expect(dateInput(page)).toHaveAttribute('aria-invalid', 'true');
+    expect(api.ownershipClaimBodies).toEqual([]);
+  });
+
+  test('shows the API’s refusal and reads the ownership again', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, unverified, (fake) => {
+      fake.ownershipClaimFailures.push({
+        status: 422,
+        errorCode: 'Ownership.ClaimPending',
+      });
+    });
+    await claim(page, '2026-03-01');
+
+    await expect(notice(page)).toContainText(
+      'Phương tiện đã có một yêu cầu xác nhận quyền sở hữu đang chờ xác minh.',
+    );
+    await expect(notice(page)).toContainText('e2e');
+    await expect.poll(() => api.ownershipHistoryQueries.length).toBe(2);
+    await expect(records(page)).toHaveCount(1);
+    expect(api.ownershipClaimBodies).toHaveLength(1);
+  });
+
+  test('never resends when the outcome is unknown; the reads tell what happened', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, unverified, (fake) => {
+      // Created, but the answer is lost.
+      fake.ownershipClaimFailures.push({ status: 503, applied: true });
+    });
+    await claim(page, '2026-03-01');
+
+    await expect(notice(page)).toContainText('Yêu cầu có thể đã được tạo.');
+    await expect(records(page).filter({ hasText: 'Chờ xác minh' })).toHaveCount(
+      1,
+    );
+    await expect(ownershipField(page)).toHaveText('Chờ xác minh');
+    await expect(claimButton(page)).toHaveCount(0);
+    expect(api.ownershipClaimBodies).toHaveLength(1);
+  });
+
+  test('keeps an unknown outcome until the user reloads the ownership, then follows the answers', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, unverified, (fake) => {
+      // Refused after the checks, nothing created, but the answer says
+      // nothing about it.
+      fake.ownershipClaimFailures.push({ status: 503 });
+    });
+    await claim(page, '2026-03-01');
+
+    await expect(notice(page)).toContainText('Chưa xác nhận được kết quả');
+    // The automatic reload found no claim: still not proof.
+    await expect.poll(() => api.ownershipHistoryQueries.length).toBe(2);
+    await expect(records(page)).toHaveCount(1);
+    await expect(claimButton(page)).toHaveCount(0);
+
+    await notice(page)
+      .getByRole('button', { name: 'Tải lại thông tin sở hữu' })
+      .click();
+    await expect(notice(page)).toHaveCount(0);
+    await expect(claimButton(page)).toBeVisible();
+    expect(api.ownershipHistoryQueries).toEqual(['', '', '']);
+    expect(api.ownershipClaimBodies).toHaveLength(1);
+  });
+
+  test('fits a phone screen, form open', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    const api = await openVehicle(page, unverified);
+    await claimButton(page).click();
+    await dateInput(page).fill('2026-03-01');
+
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+    for (const control of [dateInput(page), sendButton(page)]) {
+      const box = await control.boundingBox();
+      expect(box && box.x + box.width).toBeLessThanOrEqual(360);
+    }
+    await sendButton(page).click();
+    await expect(notice(page)).toContainText(
+      'Đã tạo yêu cầu xác nhận quyền sở hữu.',
+    );
+    expect(api.ownershipClaimBodies).toHaveLength(1);
+  });
+});
+
+/** The fake API's claim handler, called directly (see the reads above). */
+test.describe('fake API: ownership claims', () => {
+  async function signedIn(
+    page: Page,
+    setup: (api: FakeApi) => void = () => undefined,
+  ) {
+    const api = await openVehicle(page, owned, setup);
+    const token = api.issuedTokens.at(-2) ?? '';
+    const post = (id: string, body: unknown, auth = `Bearer ${token}`) =>
+      page.evaluate(
+        async ({ path, body, auth }) => {
+          const response = await fetch(path, {
+            method: 'POST',
+            headers: {
+              Authorization: auth,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(body),
+          });
+          const text = await response.text();
+          const json = text ? JSON.parse(text) : null;
+          return {
+            status: response.status,
+            errorCode: json?.errorCode ?? null,
+            body: json,
+          };
+        },
+        { path: `/api/vehicles/${id}/ownerships`, body, auth },
+      );
+    return { api, post };
+  }
+  const valid = { ownershipStartDate: '2026-03-01' };
+
+  test('checks in ClaimAsync’s order and creates a pending claim once', async ({
+    page,
+  }) => {
+    const unrelated = '0193a8c0-0000-7000-8000-00000000beef';
+    const { api, post } = await signedIn(page);
+
+    expect((await post('not-a-guid', valid)).status).toBe(404);
+    expect((await post(unverified.id, valid, 'Bearer unknown')).status).toBe(
+      401,
+    );
+    // Model binding before the vehicle is loaded.
+    expect((await post(unrelated, {})).body.errors).toHaveProperty(
+      'OwnershipStartDate',
+    );
+    expect(
+      (await post(unrelated, { ownershipStartDate: '2026-02-30' })).body.errors,
+    ).toHaveProperty(['$.ownershipStartDate']);
+    expect(await post(unrelated, valid)).toMatchObject({
+      status: 404,
+      errorCode: 'Vehicle.NotFound',
+    });
+    expect(await post(operated.id, valid)).toMatchObject({
+      status: 403,
+      errorCode: 'Vehicle.Forbidden',
+    });
+    expect(await post(owned.id, valid)).toMatchObject({
+      status: 422,
+      errorCode: 'Ownership.AlreadyVerified',
+    });
+    expect(
+      await post(unverified.id, {
+        ...valid,
+        supportingDocumentId: '0193a8c0-0000-7000-8000-0000000000d1',
+      }),
+    ).toMatchObject({ status: 400, errorCode: 'Document.NotUsable' });
+    expect(
+      await post(unverified.id, { ownershipStartDate: '2099-01-01' }),
+    ).toMatchObject({ status: 422, errorCode: 'Ownership.StartInFuture' });
+
+    const created = await post(unverified.id, {
+      ...valid,
+      supportingDocumentId: null,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({
+      vehicleId: unverified.id,
+      claimType: 'REGISTRATION',
+      status: 'PENDING_VERIFICATION',
+      ownershipStartDate: '2026-03-01',
+      requestedByUserId: user.id,
+      verifiedAt: null,
+    });
+    expect(await post(unverified.id, valid)).toMatchObject({
+      status: 422,
+      errorCode: 'Ownership.ClaimPending',
+    });
+    expect(api.vehicleDetails[unverified.id].ownershipStatus).toBe(
+      'PENDING_VERIFICATION',
+    );
+  });
+
+  test('refuses an inactive managing party, a manager without OWNERSHIP.MANAGE and a decommissioned vehicle', async ({
+    page,
+  }) => {
+    const { api, post } = await signedIn(page);
+    api.vehiclePermissions[user.id] = {
+      [unverified.id]: ['VEHICLES.VEHICLE.READ', 'VEHICLES.VEHICLE.MANAGE'],
+    };
+    expect(await post(unverified.id, valid)).toMatchObject({
+      status: 403,
+      errorCode: 'Vehicle.Forbidden',
+    });
+    delete api.vehiclePermissions[user.id];
+
+    api.inactiveManagerVehicles.push(unverified.id);
+    expect(await post(unverified.id, valid)).toMatchObject({
+      status: 422,
+      errorCode: 'Vehicle.PartyNotActive',
+    });
+    api.inactiveManagerVehicles.length = 0;
+
+    api.vehicleDetails[unverified.id] = aVehicle({
+      ...unverified,
+      status: 'DECOMMISSIONED',
+      ownershipStatus: 'NOT_VERIFIED',
+    });
+    expect(await post(unverified.id, valid)).toMatchObject({
+      status: 422,
+      errorCode: 'Vehicle.Decommissioned',
+    });
+    expect(api.ownershipClaimBodies).toHaveLength(3);
+  });
+
+  test('accepts a new claim after a rejected one', async ({ page }) => {
+    const { post } = await signedIn(page, (api) => {
+      api.vehicleOwnerships[unverified.id] = [
+        aVehicleOwnership({
+          vehicleId: unverified.id,
+          ownerUserId: user.id,
+          status: 'REJECTED',
+          rejectionReason: 'Thiếu giấy tờ.',
+        }),
+      ];
+    });
+    expect((await post(unverified.id, valid)).status).toBe(201);
+  });
+});

@@ -5,9 +5,17 @@ import {
   inject,
   input,
   model,
+  OnDestroy,
+  OnInit,
+  output,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
+import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
+import {
+  takeUntilDestroyed,
+  toObservable,
+  toSignal,
+} from '@angular/core/rxjs-interop';
 import {
   ApiErrorDescription,
   describeApiError,
@@ -22,11 +30,14 @@ import {
 import {
   EmptyState,
   ErrorState,
+  FieldError,
+  fieldErrorId,
   LoadingState,
   StatusSeverity,
   StatusTag,
 } from '@freight-platform/ui';
 import { ButtonModule } from 'primeng/button';
+import { InputTextModule } from 'primeng/inputtext';
 import {
   catchError,
   combineLatest,
@@ -38,6 +49,7 @@ import {
   shareReplay,
   startWith,
   Subject,
+  Subscription,
   switchMap,
 } from 'rxjs';
 import {
@@ -49,6 +61,15 @@ import {
   VEHICLE_PARTY_TYPE_LABELS,
   vehicleLabelOf,
 } from './vehicle-labels';
+import {
+  ownershipClaimOutcomeUnknown,
+  toClaimOwnershipRequest,
+  validateOwnershipClaimDate,
+  VEHICLE_OWNERSHIP_CLAIM_ERROR_MESSAGES,
+  VehicleOwnershipClaimNotice,
+  VehicleOwnershipClaimOutcome,
+} from './vehicle-ownership-claim';
+import { utcToday } from './vehicle-specification';
 
 /** Messages of the codes these reads can answer (others: the built-in ones). */
 export const VEHICLE_OWNERSHIP_READ_MESSAGES: Readonly<Record<string, string>> =
@@ -79,6 +100,22 @@ type HistoryState =
   | { readonly kind: 'hidden' }
   | { readonly kind: 'failed'; readonly failure: ApiErrorDescription };
 
+/** The claim form: closed, being filled in, or being sent (once). */
+type ClaimState =
+  | { readonly kind: 'closed' }
+  /**
+   * `failure`: refused before anything was created (400, 429, a session that
+   * could not be renewed before sending); the user may send it again.
+   */
+  | {
+      readonly kind: 'editing';
+      readonly failure: ApiErrorDescription | null;
+    }
+  | { readonly kind: 'sending' };
+
+/** Id of the claim form's date input. */
+export const OWNERSHIP_CLAIM_DATE_ID = 'fp-vehicle-ownership-claim-date';
+
 interface OwnershipField {
   readonly label: string;
   readonly value: string;
@@ -99,20 +136,89 @@ const SEVERITY_OF: Readonly<Record<string, StatusSeverity>> =
  * read, so a 403 simply hides it. The API returns ids, not names: owners are
  * shown by type and id. A new vehicle, user, page or retry cancels the request
  * in flight.
+ *
+ * Filing an ownership claim (`POST …/ownerships`) is offered only when the
+ * vehicle answer allows it (`claimAllowed`, see
+ * `vehicleOwnershipClaimAllowed`) and both reads confirm it: no verified owner
+ * (404 `Ownership.NoVerifiedOwner`) and a loaded history without a pending or
+ * verified record. A failed or refused history read never counts as "no
+ * pending claim". The claim is sent once; its outcome goes to the detail page
+ * (`claimSettled`), which reads the vehicle again, and with it this panel's
+ * reads. An unknown outcome (network, 5xx) is never resent. While it is being
+ * sent the page is told (`claimBusy`), so no status change runs alongside it;
+ * a panel removed while sending reports the outcome as unknown, since
+ * cancelling the request does not undo it on the server.
  */
 @Component({
   selector: 'fp-vehicle-ownership-panel',
-  imports: [ButtonModule, EmptyState, ErrorState, LoadingState, StatusTag],
+  imports: [
+    ButtonModule,
+    EmptyState,
+    ErrorState,
+    FieldError,
+    InputTextModule,
+    LoadingState,
+    ReactiveFormsModule,
+    StatusTag,
+  ],
   templateUrl: './vehicle-ownership-panel.html',
   styleUrl: './vehicle-ownership-panel.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class VehicleOwnershipPanel {
+export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   private readonly api = inject(VehiclesApi);
 
   readonly vehicleId = input.required<string>();
   /** The history page shown (kept by the detail page across reloads). */
   readonly historyPage = model(1);
+  /** The vehicle answer allows a claim (`vehicleOwnershipClaimAllowed`). */
+  readonly claimAllowed = input(false);
+  /** The last claim's outcome, kept by the detail page across reloads. */
+  readonly claimNotice = input<VehicleOwnershipClaimNotice | null>(null);
+  /** A claim was answered (or may have been): the detail page reloads. */
+  readonly claimSettled = output<VehicleOwnershipClaimOutcome>();
+  /** A claim is being sent (`true`) or no longer is (`false`). */
+  readonly claimBusy = output<boolean>();
+  /**
+   * The user asked to reconcile an unknown claim outcome: this panel was
+   * created by the reload that followed, so its reads are the latest.
+   */
+  readonly reconciling = input(false);
+  /** "Tải lại thông tin sở hữu" was pressed on an unknown claim outcome. */
+  readonly reconcileRequested = output<void>();
+  /**
+   * While reconciling: the current ownership and the history were both read
+   * successfully (the vehicle already was, before this panel was created).
+   */
+  readonly reconciled = output<void>();
+  /** `reconciling` when created: an earlier panel's reads never count. */
+  private reconcileOnLoad = false;
+  private reconciledSent = false;
+
+  protected readonly claim = signal<ClaimState>({ kind: 'closed' });
+  protected readonly claimForm = new FormGroup({
+    ownershipStartDate: new FormControl('', { nonNullable: true }),
+  });
+  /** Today in UTC, the latest date the API accepts (refreshed on open). */
+  protected readonly today = signal(utcToday());
+  private readonly claimDateValue = toSignal(
+    this.claimForm.controls.ownershipStartDate.valueChanges,
+    { initialValue: '' },
+  );
+  /** Sending was tried: the local check is shown from then on. */
+  private readonly claimSubmitted = signal(false);
+  /** The API's 400/422 date error: cleared as soon as the date changes. */
+  private readonly claimDateServerError = signal<string | null>(null);
+  /** The date's error: the local check after a send attempt, else the API's. */
+  protected readonly claimDateError = computed(() => {
+    const local = this.claimSubmitted()
+      ? validateOwnershipClaimDate(this.claimDateValue(), this.today())
+      : null;
+    return local ?? this.claimDateServerError();
+  });
+  protected readonly claimDateId = OWNERSHIP_CLAIM_DATE_ID;
+  protected readonly claimDateErrorId = fieldErrorId(OWNERSHIP_CLAIM_DATE_ID);
+  private claimRequest: Subscription | null = null;
 
   protected readonly current = signal<CurrentState>({ kind: 'loading' });
   protected readonly history = signal<HistoryState>({
@@ -165,6 +271,38 @@ export class VehicleOwnershipPanel {
       fields: fieldsOf(ownership, false),
     })),
   );
+  /**
+   * A claim may be filed now: the vehicle answer allows it, no verified owner
+   * was read, and the history read (not hidden, not failed, not loading)
+   * shows no pending or verified record.
+   */
+  protected readonly canClaim = computed(() => {
+    const history = this.history();
+    return (
+      this.claimAllowed() &&
+      // Created, or not known yet: no new claim until reconciled.
+      this.claimNotice()?.kind !== 'created' &&
+      this.claimNotice()?.kind !== 'unknown' &&
+      this.current().kind === 'none' &&
+      history.kind === 'loaded' &&
+      !history.result.items.some(
+        (o) => o.status === 'PENDING_VERIFICATION' || o.status === 'VERIFIED',
+      )
+    );
+  });
+  protected readonly claimSending = computed(
+    () => this.claim().kind === 'sending',
+  );
+  /** The form is shown: open and still allowed, or being sent. */
+  protected readonly claimFormShown = computed(() => {
+    const kind = this.claim().kind;
+    return kind === 'sending' || (kind === 'editing' && this.canClaim());
+  });
+  protected readonly claimFailure = computed(() => {
+    const state = this.claim();
+    return state.kind === 'editing' ? state.failure : null;
+  });
+
   /** A page after the last one (the history got shorter, or a stale page). */
   protected readonly pastLastPage = computed(() => {
     const state = this.history();
@@ -199,7 +337,10 @@ export class VehicleOwnershipPanel {
         ),
         takeUntilDestroyed(),
       )
-      .subscribe((state) => this.current.set(state));
+      .subscribe((state) => {
+        this.current.set(state);
+        this.checkReconciled();
+      });
 
     combineLatest([
       vehicleId$,
@@ -215,7 +356,189 @@ export class VehicleOwnershipPanel {
         ),
         takeUntilDestroyed(),
       )
-      .subscribe((state) => this.history.set(state));
+      .subscribe((state) => {
+        this.history.set(state);
+        this.checkReconciled();
+      });
+
+    // Another vehicle or user: a claim of the one before must not reach it.
+    combineLatest([vehicleId$, userId$])
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.closeClaim(true));
+    this.claimForm.controls.ownershipStartDate.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.claimDateServerError.set(null));
+  }
+
+  /**
+   * Removed while a claim is being sent (the page reloaded the vehicle): the
+   * request is cancelled here, but the API may have created the claim, so the
+   * outcome is reported as unknown, before the page is told it is no longer
+   * busy. (`ngOnDestroy` runs before the outputs are torn down.) The page
+   * ignores it after another vehicle or user, as it cleared the busy state.
+   */
+  ngOnInit(): void {
+    this.reconcileOnLoad = this.reconciling();
+    this.checkReconciled();
+  }
+
+  protected requestReconcile(): void {
+    if (this.claimNotice()?.kind === 'unknown') {
+      this.reconcileRequested.emit();
+    }
+  }
+
+  /**
+   * Reports a reconciliation once both reads answered: an owner or 404
+   * `Ownership.NoVerifiedOwner`, and a history page. A refusal (403), a
+   * failure or a read still loading proves nothing, so nothing is reported.
+   */
+  private checkReconciled(): void {
+    const current = this.current().kind;
+    if (
+      this.reconcileOnLoad &&
+      !this.reconciledSent &&
+      (current === 'loaded' || current === 'none') &&
+      this.history().kind === 'loaded'
+    ) {
+      this.reconciledSent = true;
+      this.reconciled.emit();
+    }
+  }
+
+  ngOnDestroy(): void {
+    if (this.claim().kind === 'sending') {
+      this.claimSettled.emit({ kind: 'unknown', traceId: null });
+    }
+    this.closeClaim(true);
+  }
+
+  /** Opens the claim form; nothing is sent yet. */
+  protected openClaim(): void {
+    if (this.claim().kind !== 'closed' || !this.canClaim()) {
+      return;
+    }
+    this.today.set(utcToday());
+    this.claimForm.reset({ ownershipStartDate: '' });
+    this.claimSubmitted.set(false);
+    this.claimDateServerError.set(null);
+    this.setClaim({ kind: 'editing', failure: null });
+  }
+
+  protected cancelClaim(): void {
+    if (this.claim().kind === 'editing') {
+      this.closeClaim(false);
+    }
+  }
+
+  /** Sends the claim once, if the date is valid and it is still allowed. */
+  protected submitClaim(): void {
+    if (this.claim().kind !== 'editing') {
+      return; // Already sending: a second click sends nothing.
+    }
+    if (!this.canClaim()) {
+      this.closeClaim(false);
+      return;
+    }
+    const today = utcToday();
+    this.today.set(today);
+    this.claimSubmitted.set(true);
+    const date = this.claimForm.controls.ownershipStartDate.value;
+    if (validateOwnershipClaimDate(date, today)) {
+      return; // Shown on the field (`claimDateError`).
+    }
+    this.setClaim({ kind: 'sending' });
+    this.claimRequest = this.api
+      .claimOwnership(this.vehicleId(), toClaimOwnershipRequest(date))
+      .subscribe({
+        next: (ownership) => {
+          this.closeClaim(false);
+          this.claimSettled.emit({ kind: 'created', ownership });
+        },
+        error: (cause: unknown) => this.claimFailed(cause),
+      });
+  }
+
+  private claimFailed(cause: unknown): void {
+    const failure = describeApiError(cause, {
+      messages: VEHICLE_OWNERSHIP_CLAIM_ERROR_MESSAGES,
+    });
+    const traceId = failure.error.traceId;
+    switch (failure.kind) {
+      // The session moved on (or ended): the page follows the session.
+      case 'session-changed':
+      case 'unauthenticated':
+        this.closeClaim(false);
+        return;
+      case 'not-found':
+        this.closeClaim(false);
+        this.claimSettled.emit({ kind: 'not-found' });
+        return;
+      // Refused before anything was created: may be sent again.
+      case 'validation': {
+        // On the date when the API names it; the general message otherwise.
+        const dateError = failure.fieldErrors['ownershipStartDate'] ?? null;
+        this.claimDateServerError.set(dateError);
+        this.setClaim({ kind: 'editing', failure: dateError ? null : failure });
+        return;
+      }
+      case 'rate-limited':
+        this.setClaim({ kind: 'editing', failure });
+        return;
+      case 'unavailable':
+        if (!ownershipClaimOutcomeUnknown(failure)) {
+          this.setClaim({ kind: 'editing', failure });
+          return;
+        }
+        this.closeClaim(false);
+        this.claimSettled.emit({ kind: 'unknown', traceId });
+        return;
+      case 'business-rule':
+        // The date (today in UTC moved on the server's side): fix and resend.
+        if (
+          failure.error.errorCode === VehicleOwnershipErrorCodes.StartInFuture
+        ) {
+          this.claimDateServerError.set(failure.message);
+          this.setClaim({ kind: 'editing', failure: null });
+          return;
+        }
+        break;
+      case 'forbidden':
+      case 'conflict':
+        break;
+      default:
+        // An answer this panel does not know: the outcome is unknown.
+        this.closeClaim(false);
+        this.claimSettled.emit({ kind: 'unknown', traceId });
+        return;
+    }
+    // Refused by a rule or the permissions: show why; the page reloads.
+    this.closeClaim(false);
+    this.claimSettled.emit({
+      kind: 'rejected',
+      message: failure.message,
+      traceId,
+    });
+  }
+
+  /** Closes the form; `cancel`: drops a request in flight (its answer too). */
+  private closeClaim(cancel: boolean): void {
+    if (cancel) {
+      this.claimRequest?.unsubscribe();
+    }
+    this.claimRequest = null;
+    this.setClaim({ kind: 'closed' });
+    this.claimSubmitted.set(false);
+    this.claimDateServerError.set(null);
+  }
+
+  /** Sets the form's state, telling the page when sending starts or ends. */
+  private setClaim(state: ClaimState): void {
+    const wasSending = this.claim().kind === 'sending';
+    this.claim.set(state);
+    if (wasSending !== (state.kind === 'sending')) {
+      this.claimBusy.emit(!wasSending);
+    }
   }
 
   protected retryCurrent(): void {

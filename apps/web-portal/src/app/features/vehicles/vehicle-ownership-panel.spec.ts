@@ -8,6 +8,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { AuthSession } from '@freight-platform/auth';
 import {
   provideAuthTesting,
+  respondTo,
   respondToLogout,
   signInForTest,
 } from '@freight-platform/auth/testing';
@@ -16,8 +17,14 @@ import {
   aPage,
   aUser,
   aVehicleOwnership,
+  someTokens,
 } from '@freight-platform/models/testing';
+import {
+  VehicleOwnershipClaimNotice,
+  VehicleOwnershipClaimOutcome,
+} from './vehicle-ownership-claim';
 import { VehicleOwnershipPanel } from './vehicle-ownership-panel';
+import { utcToday } from './vehicle-specification';
 
 const ID = '0193a8c0-0000-7000-8000-0000000000f1';
 const OTHER_ID = '0193a8c0-0000-7000-8000-0000000000f2';
@@ -40,6 +47,13 @@ const verified = aVehicleOwnership({
       <fp-vehicle-ownership-panel
         [vehicleId]="vehicleId()"
         [(historyPage)]="page"
+        [claimAllowed]="claimAllowed()"
+        [claimNotice]="claimNotice()"
+        (claimSettled)="settled.push($event)"
+        (claimBusy)="busy.push($event)"
+        [reconciling]="reconciling()"
+        (reconcileRequested)="reconcileRequests = reconcileRequests + 1"
+        (reconciled)="reconciledCount = reconciledCount + 1"
       />
     }
   `,
@@ -48,6 +62,13 @@ class Host {
   readonly vehicleId = signal(ID);
   readonly page = signal(1);
   readonly shown = signal(true);
+  readonly claimAllowed = signal(false);
+  readonly claimNotice = signal<VehicleOwnershipClaimNotice | null>(null);
+  readonly settled: VehicleOwnershipClaimOutcome[] = [];
+  readonly busy: boolean[] = [];
+  readonly reconciling = signal(false);
+  reconcileRequests = 0;
+  reconciledCount = 0;
 }
 
 const isCurrent = (id: string) => (request: HttpRequest<unknown>) =>
@@ -55,6 +76,8 @@ const isCurrent = (id: string) => (request: HttpRequest<unknown>) =>
   request.url === `/api/vehicles/${id}/ownerships/current`;
 const isHistory = (id: string) => (request: HttpRequest<unknown>) =>
   request.method === 'GET' && request.url === `/api/vehicles/${id}/ownerships`;
+const isClaim = (id: string) => (request: HttpRequest<unknown>) =>
+  request.method === 'POST' && request.url === `/api/vehicles/${id}/ownerships`;
 
 describe('VehicleOwnershipPanel', () => {
   let fixture: ComponentFixture<Host>;
@@ -125,9 +148,11 @@ describe('VehicleOwnershipPanel', () => {
     request.flush(body, { status, statusText: 'Error' });
   }
 
-  async function open() {
+  async function open(claimAllowed = false, reconciling = false) {
     await signInForTest(aUser({ id: OWNER }));
     fixture = TestBed.createComponent(Host);
+    fixture.componentInstance.claimAllowed.set(claimAllowed);
+    fixture.componentInstance.reconciling.set(reconciling);
     await settle();
   }
 
@@ -135,8 +160,9 @@ describe('VehicleOwnershipPanel', () => {
   async function openWith(
     current: VehicleOwnership | null,
     history: readonly VehicleOwnership[] = current ? [current] : [],
+    claimAllowed = false,
   ) {
-    await open();
+    await open(claimAllowed);
     const currentReq = await currentRequest();
     if (current) {
       currentReq.flush(current);
@@ -649,6 +675,706 @@ describe('VehicleOwnershipPanel', () => {
 
       expect(current.cancelled).toBe(true);
       expect(history.cancelled).toBe(true);
+    });
+  });
+  describe('ownership claim', () => {
+    const cancelled = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b3',
+      status: 'CANCELLED',
+      ownershipStartDate: '2026-01-01',
+    });
+    const rejected = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b4',
+      status: 'REJECTED',
+      ownershipStartDate: '2026-02-01',
+      rejectionReason: 'Thiếu giấy tờ.',
+    });
+    const pendingClaim = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b5',
+      status: 'PENDING_VERIFICATION',
+      ownershipStartDate: '2026-03-01',
+    });
+    const created = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b6',
+      status: 'PENDING_VERIFICATION',
+      ownershipStartDate: '2026-04-01',
+    });
+
+    const openButton = () =>
+      el().querySelector<HTMLButtonElement>('button.claim-open');
+    const form = () => el().querySelector<HTMLFormElement>('form.claim-form');
+    const dateInput = () =>
+      el().querySelector<HTMLInputElement>('#fp-vehicle-ownership-claim-date');
+    const submitButton = () =>
+      el().querySelector<HTMLButtonElement>('button.claim-submit');
+    const dateError = () =>
+      squash(form()?.querySelector('.field-error')?.textContent);
+    const claimRequests = () => backend.match(isClaim(ID));
+    const settled = () => fixture.componentInstance.settled;
+    const busy = () => fixture.componentInstance.busy;
+    const claimError = () =>
+      squash(form()?.querySelector('.claim-error')?.textContent) || null;
+    async function typeDate(date: string) {
+      const input = dateInput();
+      if (!input) {
+        throw new Error('The claim form is not shown.');
+      }
+      input.value = date;
+      input.dispatchEvent(new Event('input'));
+      await settle();
+    }
+
+    /** No verified owner, a history without a pending claim, claim allowed. */
+    async function openClaimable(
+      history: readonly VehicleOwnership[] = [cancelled],
+    ) {
+      await openWith(null, history, true);
+    }
+
+    async function fillAndSend(date: string) {
+      openButton()?.click();
+      await settle();
+      const input = dateInput();
+      if (!input) {
+        throw new Error('The claim form is not shown.');
+      }
+      input.value = date;
+      input.dispatchEvent(new Event('input'));
+      submitButton()?.click();
+      await settle();
+    }
+
+    async function sendValidClaim(date = '2026-01-15') {
+      await fillAndSend(date);
+      return pending(isClaim(ID), 'The claim');
+    }
+
+    describe('when it is offered', () => {
+      it('offers it to a caller allowed to claim, with no owner and no pending claim', async () => {
+        await openClaimable([rejected, cancelled]);
+
+        expect(squash(openButton()?.textContent)).toBe(
+          'Tạo yêu cầu xác nhận quyền sở hữu',
+        );
+        expect(form()).toBeNull();
+      });
+
+      it('offers nothing when the vehicle answer does not allow it', async () => {
+        await openWith(null, [cancelled], false);
+        expect(openButton()).toBeNull();
+      });
+
+      it('offers nothing while a claim is pending in the history', async () => {
+        await openClaimable([pendingClaim, cancelled]);
+        expect(openButton()).toBeNull();
+      });
+
+      it('offers nothing when the vehicle has a verified owner', async () => {
+        await openWith(verified, [verified], true);
+        expect(openButton()).toBeNull();
+      });
+
+      it('never assumes there is no pending claim when the history is refused (403)', async () => {
+        await open(true);
+        reject(await currentRequest(), 404, {
+          status: 404,
+          errorCode: 'Ownership.NoVerifiedOwner',
+        });
+        reject(await historyRequest(), 403);
+        await settle();
+        expect(openButton()).toBeNull();
+      });
+
+      it('never assumes there is no pending claim when the history failed', async () => {
+        await open(true);
+        reject(await currentRequest(), 404, {
+          status: 404,
+          errorCode: 'Ownership.NoVerifiedOwner',
+        });
+        reject(await historyRequest(), 503);
+        await settle();
+        expect(openButton()).toBeNull();
+      });
+
+      it('offers nothing while the reads load, or when the current owner failed', async () => {
+        await open(true);
+        expect(openButton()).toBeNull();
+        reject(await currentRequest(), 500);
+        (await historyRequest()).flush(aPage([cancelled], 1, 20));
+        await settle();
+        expect(openButton()).toBeNull();
+      });
+
+      it('offers nothing again once a claim was created', async () => {
+        await openClaimable();
+        fixture.componentInstance.claimNotice.set({
+          kind: 'created',
+          ownership: created,
+        });
+        await settle();
+        expect(openButton()).toBeNull();
+      });
+    });
+
+    describe('the form', () => {
+      it('requires a date (shown on the field)', async () => {
+        await openClaimable();
+        await fillAndSend('');
+
+        expect(dateError()).toBe('Vui lòng chọn ngày bắt đầu sở hữu.');
+        expect(dateInput()?.getAttribute('aria-invalid')).toBe('true');
+        expect(claimRequests()).toHaveLength(0);
+      });
+
+      it('refuses a date after today in UTC, as the API does', async () => {
+        await openClaimable();
+        const tomorrow = new Date(Date.now() + 86_400_000)
+          .toISOString()
+          .slice(0, 10);
+        await fillAndSend(tomorrow);
+
+        expect(dateError()).toBe(
+          'Ngày bắt đầu sở hữu không được ở tương lai (theo giờ UTC).',
+        );
+        expect(claimRequests()).toHaveLength(0);
+      });
+
+      it('limits the input to today (UTC) and accepts any past date (no lower bound)', async () => {
+        await openClaimable();
+        openButton()?.click();
+        await settle();
+        expect(dateInput()?.max).toBe(utcToday());
+
+        const request = await sendValidClaim('1990-01-01');
+        expect(request.request.body).toEqual({
+          ownershipStartDate: '1990-01-01',
+          supportingDocumentId: null,
+        });
+        request.flush(created, { status: 201, statusText: 'Created' });
+        await settle();
+      });
+
+      it('closes without sending on Hủy', async () => {
+        await openClaimable();
+        openButton()?.click();
+        await settle();
+        const cancel = button(form(), 'Hủy');
+        cancel?.click();
+        await settle();
+        expect(form()).toBeNull();
+        expect(openButton()).not.toBeNull();
+        expect(claimRequests()).toHaveLength(0);
+      });
+    });
+
+    describe('sending', () => {
+      it('posts the date once and reports the created claim', async () => {
+        await openClaimable();
+        const request = await sendValidClaim('2026-01-15');
+
+        expect(request.request.body).toEqual({
+          ownershipStartDate: '2026-01-15',
+          supportingDocumentId: null,
+        });
+        expect(submitButton()?.disabled).toBe(true);
+        expect(form()?.getAttribute('aria-busy')).toBe('true');
+        expect(dateInput()?.readOnly).toBe(true);
+
+        request.flush(created, { status: 201, statusText: 'Created' });
+        await settle();
+        expect(settled()).toEqual([{ kind: 'created', ownership: created }]);
+        expect(form()).toBeNull();
+      });
+
+      it('never sends twice on a double click', async () => {
+        await openClaimable();
+        const request = await sendValidClaim();
+        submitButton()?.click();
+        form()?.dispatchEvent(new Event('submit'));
+        await settle();
+
+        expect(claimRequests()).toHaveLength(0); // Only the first one is pending.
+        request.flush(created, { status: 201, statusText: 'Created' });
+        await settle();
+        expect(settled()).toHaveLength(1);
+      });
+
+      it('never shows the new pending claim as the verified owner', async () => {
+        await openClaimable();
+        const request = await sendValidClaim();
+        request.flush(created, { status: 201, statusText: 'Created' });
+        await settle();
+
+        expect(squash(currentCard()?.textContent)).toContain(
+          'Chưa có chủ sở hữu được xác minh.',
+        );
+        expect(currentCard()?.querySelector('.verified')).toBeNull();
+      });
+
+      it('shows the notice the detail page keeps', async () => {
+        await openClaimable();
+        fixture.componentInstance.claimNotice.set({
+          kind: 'created',
+          ownership: created,
+        });
+        await settle();
+        expect(
+          squash(currentCard()?.querySelector('.claim-notice')?.textContent),
+        ).toContain('Đã tạo yêu cầu xác nhận quyền sở hữu.');
+      });
+    });
+
+    describe('unknown outcome', () => {
+      const unknown = { kind: 'unknown', traceId: null } as const;
+      const reconcileButton = () =>
+        el().querySelector<HTMLButtonElement>('.claim-notice button.reconcile');
+      const host = () => fixture.componentInstance;
+
+      /** Opens a panel created while reconciling, with the notice unknown. */
+      async function openReconciling() {
+        await signInForTest(aUser({ id: OWNER }));
+        fixture = TestBed.createComponent(Host);
+        host().claimAllowed.set(true);
+        host().claimNotice.set(unknown);
+        host().reconciling.set(true);
+        await settle();
+      }
+
+      async function answerNone(history: object | number) {
+        reject(await currentRequest(), 404, {
+          status: 404,
+          errorCode: 'Ownership.NoVerifiedOwner',
+        });
+        const read = await historyRequest();
+        if (typeof history === 'number') {
+          reject(read, history);
+        } else {
+          read.flush(history);
+        }
+        await settle();
+      }
+
+      it('offers no claim while the outcome is unknown, even with nothing pending read', async () => {
+        await openClaimable();
+        host().claimNotice.set(unknown);
+        await settle();
+
+        expect(openButton()).toBeNull();
+        expect(squash(currentCard()?.textContent)).toContain(
+          'Chưa xác nhận được kết quả',
+        );
+      });
+
+      it('asks the page to reconcile on Tải lại thông tin sở hữu, sending nothing', async () => {
+        await openClaimable();
+        host().claimNotice.set(unknown);
+        await settle();
+
+        reconcileButton()?.click();
+        await settle();
+        expect(host().reconcileRequests).toBe(1);
+        expect(claimRequests()).toHaveLength(0);
+      });
+
+      it('reports reconciled once both reads answered, when created reconciling', async () => {
+        await openReconciling();
+        expect(host().reconciledCount).toBe(0);
+        await answerNone(aPage([cancelled], 1, 20));
+        expect(host().reconciledCount).toBe(1);
+      });
+
+      it('reports reconciled with a verified owner read too', async () => {
+        await openReconciling();
+        (await currentRequest()).flush(verified);
+        (await historyRequest()).flush(aPage([verified], 1, 20));
+        await settle();
+        expect(host().reconciledCount).toBe(1);
+      });
+
+      it.each([
+        ['a history refused (403)', 403],
+        ['a failed history (503)', 503],
+      ])('reports nothing for %s', async (_what, status) => {
+        await openReconciling();
+        await answerNone(status);
+        expect(host().reconciledCount).toBe(0);
+      });
+
+      it('reports nothing for a failed or refused current owner', async () => {
+        await openReconciling();
+        reject(await currentRequest(), 500);
+        (await historyRequest()).flush(aPage([cancelled], 1, 20));
+        await settle();
+        expect(host().reconciledCount).toBe(0);
+      });
+
+      it('never counts reads made before the reconciliation was asked for', async () => {
+        await openClaimable();
+        host().claimNotice.set(unknown);
+        host().reconciling.set(true);
+        await settle();
+        expect(host().reconciledCount).toBe(0);
+      });
+    });
+
+    describe('busy state', () => {
+      it('tells the page when sending starts and ends', async () => {
+        await openClaimable();
+        openButton()?.click();
+        await settle();
+        expect(busy()).toEqual([]); // Editing is not sending.
+
+        const request = await sendValidClaim();
+        expect(busy()).toEqual([true]);
+        request.flush(created, { status: 201, statusText: 'Created' });
+        await settle();
+        expect(busy()).toEqual([true, false]);
+      });
+
+      it('is no longer busy after a refusal it can be sent again from', async () => {
+        await openClaimable();
+        reject(await sendValidClaim(), 429);
+        await settle();
+        expect(busy()).toEqual([true, false]);
+        expect(form()).not.toBeNull();
+      });
+
+      it('hides the form and sends nothing while the page withdraws the claim (a status change)', async () => {
+        await openClaimable();
+        openButton()?.click();
+        await settle();
+        await typeDate('2026-01-15');
+
+        fixture.componentInstance.claimAllowed.set(false);
+        await settle();
+        expect(form()).toBeNull();
+        expect(openButton()).toBeNull();
+        expect(claimRequests()).toHaveLength(0);
+
+        // Allowed again (the status change was cancelled): the form is back.
+        fixture.componentInstance.claimAllowed.set(true);
+        await settle();
+        expect(dateInput()?.value).toBe('2026-01-15');
+      });
+    });
+
+    describe('date errors', () => {
+      it('clears the API’s 400 date error once the date is corrected', async () => {
+        await openClaimable();
+        reject(await sendValidClaim('2026-01-15'), 400, {
+          status: 400,
+          errors: { '$.ownershipStartDate': ['Invalid.'] },
+        });
+        await settle();
+        expect(dateError()).toBe('Giá trị này không hợp lệ.');
+        expect(dateInput()?.getAttribute('aria-invalid')).toBe('true');
+
+        await typeDate('2026-01-16');
+        expect(dateError()).toBe('');
+        expect(dateInput()?.getAttribute('aria-invalid')).toBe('false');
+        expect(
+          dateInput()?.getAttribute('aria-describedby')?.split(' '),
+        ).toEqual(['fp-vehicle-ownership-claim-date-hint']);
+      });
+
+      it('clears 422 Ownership.StartInFuture once the date is corrected', async () => {
+        await openClaimable();
+        reject(await sendValidClaim('2026-01-15'), 422, {
+          status: 422,
+          errorCode: 'Ownership.StartInFuture',
+        });
+        await settle();
+        expect(dateError()).toBe(
+          'Ngày bắt đầu sở hữu không được ở tương lai (theo giờ UTC).',
+        );
+
+        await typeDate('2026-01-14');
+        expect(dateError()).toBe('');
+      });
+
+      it('keeps checking the date locally after a send attempt', async () => {
+        await openClaimable();
+        await fillAndSend('');
+        expect(dateError()).toBe('Vui lòng chọn ngày bắt đầu sở hữu.');
+
+        await typeDate('2026-01-15');
+        expect(dateError()).toBe('');
+        await typeDate('');
+        expect(dateError()).toBe('Vui lòng chọn ngày bắt đầu sở hữu.');
+        expect(claimRequests()).toHaveLength(0);
+      });
+
+      it('shows a 400 naming the date on the field only, without the general message', async () => {
+        await openClaimable();
+        reject(await sendValidClaim(), 400, {
+          status: 400,
+          errors: { OwnershipStartDate: ['Invalid.'] },
+        });
+        await settle();
+        expect(dateError()).toBe('Giá trị này không hợp lệ.');
+        expect(claimError()).toBeNull();
+      });
+
+      it('shows the general message for a 400 naming no date', async () => {
+        await openClaimable();
+        reject(await sendValidClaim(), 400, {
+          status: 400,
+          errors: { request: ['Invalid.'] },
+          traceId: 'trace-4',
+        });
+        await settle();
+        expect(dateError()).toBe('');
+        expect(claimError()).toBe(
+          'Dữ liệu chưa hợp lệ. Vui lòng kiểm tra lại.',
+        );
+        expect(squash(form()?.textContent)).toContain('trace-4');
+      });
+    });
+
+    describe('failures', () => {
+      it('shows a 400 field error on the date and lets the user send again', async () => {
+        await openClaimable();
+        reject(await sendValidClaim(), 400, {
+          status: 400,
+          errors: { OwnershipStartDate: ['Invalid.'] },
+          traceId: 'trace-4',
+        });
+        await settle();
+
+        expect(dateError()).toBe('Giá trị này không hợp lệ.');
+        expect(submitButton()?.disabled).toBe(false);
+        expect(settled()).toEqual([]);
+      });
+
+      it('shows 422 Ownership.StartInFuture on the date, without reloading', async () => {
+        await openClaimable();
+        reject(await sendValidClaim(), 422, {
+          status: 422,
+          errorCode: 'Ownership.StartInFuture',
+        });
+        await settle();
+
+        expect(dateError()).toBe(
+          'Ngày bắt đầu sở hữu không được ở tương lai (theo giờ UTC).',
+        );
+        expect(settled()).toEqual([]);
+      });
+
+      it.each([
+        [
+          422,
+          'Ownership.ClaimPending',
+          'Phương tiện đã có một yêu cầu xác nhận quyền sở hữu đang chờ xác minh. Yêu cầu mới chưa được tạo.',
+        ],
+        [
+          422,
+          'Ownership.AlreadyVerified',
+          'Phương tiện đã có chủ sở hữu được xác minh; quyền sở hữu chỉ thay đổi được bằng chuyển nhượng. Yêu cầu chưa được tạo.',
+        ],
+        [
+          422,
+          'Vehicle.Decommissioned',
+          'Phương tiện đã được thanh lý nên không thể tạo yêu cầu xác nhận quyền sở hữu.',
+        ],
+        [
+          422,
+          'Vehicle.PartyNotActive',
+          'Bên quản lý phương tiện hiện không hoạt động nên không thể tạo yêu cầu xác nhận quyền sở hữu.',
+        ],
+        [
+          403,
+          'Vehicle.Forbidden',
+          'Bạn không có quyền tạo yêu cầu xác nhận quyền sở hữu cho phương tiện này. Yêu cầu chưa được tạo.',
+        ],
+        [
+          409,
+          'Vehicle.ConcurrentModification',
+          'Phương tiện vừa được thay đổi bởi một thao tác khác. Thông tin đã được tải lại; vui lòng kiểm tra trước khi thử lại.',
+        ],
+      ])(
+        'reports %s %s as refused, for the page to reload',
+        async (status, errorCode, message) => {
+          await openClaimable();
+          reject(await sendValidClaim(), status, {
+            status,
+            errorCode,
+            traceId: 'trace-7',
+          });
+          await settle();
+
+          expect(settled()).toEqual([
+            { kind: 'rejected', message, traceId: 'trace-7' },
+          ]);
+          expect(form()).toBeNull();
+        },
+      );
+
+      it('reports 404 as the vehicle being gone', async () => {
+        await openClaimable();
+        reject(await sendValidClaim(), 404, {
+          status: 404,
+          errorCode: 'Vehicle.NotFound',
+        });
+        await settle();
+        expect(settled()).toEqual([{ kind: 'not-found' }]);
+      });
+
+      it('keeps the form on 429 with its wait, and sends again only on request', async () => {
+        await openClaimable();
+        reject(await sendValidClaim(), 429);
+        await settle();
+
+        expect(squash(form()?.querySelector('.claim-error')?.textContent)).toBe(
+          'Bạn thao tác quá nhiều lần. Vui lòng thử lại sau ít phút.',
+        );
+        expect(claimRequests()).toHaveLength(0);
+        expect(settled()).toEqual([]);
+
+        submitButton()?.click();
+        await settle();
+        (await pending(isClaim(ID), 'The second claim')).flush(created, {
+          status: 201,
+          statusText: 'Created',
+        });
+        await settle();
+        expect(settled()).toEqual([{ kind: 'created', ownership: created }]);
+      });
+
+      it.each([
+        ['a 5xx', 503],
+        ['a network failure', 0],
+      ])(
+        'never resends after %s: the outcome is unknown',
+        async (_what, status) => {
+          await openClaimable();
+          const request = await sendValidClaim();
+          if (status === 0) {
+            request.error(new ProgressEvent('error'));
+          } else {
+            reject(request, status);
+          }
+          await settle();
+
+          expect(settled()).toEqual([
+            {
+              kind: 'unknown',
+              traceId: status === 0 ? null : 'trace-9',
+            },
+          ]);
+          expect(form()).toBeNull();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(claimRequests()).toHaveLength(0);
+        },
+      );
+
+      it('a 401: the session is renewed and the claim sent once more (the API never took it)', async () => {
+        await openClaimable();
+        reject(await sendValidClaim('2026-01-15'), 401);
+        await respondTo(
+          '/api/auth/refresh-token',
+          someTokens(aUser({ id: OWNER })),
+        );
+
+        const renewed = await pending(isClaim(ID), 'The renewed claim');
+        expect(renewed.request.body).toEqual({
+          ownershipStartDate: '2026-01-15',
+          supportingDocumentId: null,
+        });
+        renewed.flush(created, { status: 201, statusText: 'Created' });
+        await settle();
+        expect(settled()).toEqual([{ kind: 'created', ownership: created }]);
+        expect(claimRequests()).toHaveLength(0);
+      });
+
+      it('a session that cannot be renewed before sending: kept, may be sent again', async () => {
+        await openClaimable();
+        reject(await sendValidClaim(), 401);
+        await respondTo(
+          '/api/auth/refresh-token',
+          { status: 503 },
+          { status: 503, statusText: 'Service Unavailable' },
+        );
+        await settle();
+
+        expect(form()).not.toBeNull();
+        expect(squash(form()?.querySelector('.claim-error')?.textContent)).toBe(
+          'Hệ thống đang gặp sự cố. Vui lòng thử lại sau.',
+        );
+        expect(submitButton()?.disabled).toBe(false);
+        expect(settled()).toEqual([]);
+        expect(claimRequests()).toHaveLength(0);
+      });
+    });
+
+    describe('lifecycle', () => {
+      it('drops the answer of a claim for the previous vehicle', async () => {
+        await openClaimable();
+        const request = await sendValidClaim();
+
+        fixture.componentInstance.vehicleId.set(OTHER_ID);
+        await settle();
+        expect(request.cancelled).toBe(true);
+        expect(form()).toBeNull();
+        expect(settled()).toEqual([]);
+        (await currentRequest(OTHER_ID)).flush(verified);
+        (await historyRequest(OTHER_ID)).flush(aPage([verified], 1, 20));
+        await settle();
+      });
+
+      it('reports the outcome as unknown when removed while sending (cancelling does not undo it)', async () => {
+        await openClaimable();
+        const request = await sendValidClaim();
+        expect(busy()).toEqual([true]);
+
+        fixture.componentInstance.shown.set(false);
+        await settle();
+        expect(request.cancelled).toBe(true);
+        expect(settled()).toEqual([{ kind: 'unknown', traceId: null }]);
+        expect(busy()).toEqual([true, false]);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(claimRequests()).toHaveLength(0);
+      });
+
+      it('reports nothing when removed with no claim being sent', async () => {
+        await openClaimable();
+        openButton()?.click();
+        await settle();
+
+        fixture.componentInstance.shown.set(false);
+        await settle();
+        expect(settled()).toEqual([]);
+        expect(busy()).toEqual([]);
+      });
+
+      it('is no longer busy after another vehicle, reporting no outcome', async () => {
+        await openClaimable();
+        await sendValidClaim();
+
+        fixture.componentInstance.vehicleId.set(OTHER_ID);
+        await settle();
+        expect(busy()).toEqual([true, false]);
+        expect(settled()).toEqual([]);
+        (await currentRequest(OTHER_ID)).flush(verified);
+        (await historyRequest(OTHER_ID)).flush(aPage([verified], 1, 20));
+        await settle();
+      });
+
+      it('is no longer busy after another user signs in, reporting no outcome', async () => {
+        await openClaimable();
+        const request = await sendValidClaim();
+
+        await signInForTest(
+          aUser({ id: '0193a8c0-0000-7000-8000-0000000000a7' }),
+        );
+        await settle();
+        expect(request.cancelled).toBe(true);
+        expect(busy()).toEqual([true, false]);
+        expect(settled()).toEqual([]);
+        expect(form()).toBeNull();
+        (await currentRequest()).flush(verified);
+        (await historyRequest()).flush(aPage([verified], 1, 20));
+        await settle();
+      });
     });
   });
 });

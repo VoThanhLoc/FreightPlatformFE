@@ -510,6 +510,23 @@ const bindsToString = (value: unknown) =>
  *   PENDING_VERIFICATION, or CANCELLED for NOT_VERIFIED): a registration claim
  *   owned by the user who manages it. Registration adds a pending claim of the
  *   chosen owner. Owners are ids only: the API returns no names.
+ * - files an ownership claim (`POST /api/vehicles/{id}/ownerships`) like
+ *   OwnershipHandler.ClaimAsync and Vehicle.ClaimOwnership: a bare 404 for an
+ *   id that is not a GUID, 401, model binding of ClaimOwnershipRequest (400
+ *   `OwnershipStartDate` when missing or null, `$.ownershipStartDate` when
+ *   not a real `yyyy-MM-dd` date, `$.supportingDocumentId` when not a GUID),
+ *   404 `Vehicle.NotFound` without a relation, 403 `Vehicle.Forbidden`
+ *   unless the caller is the managing party with VEHICLES.OWNERSHIP.MANAGE,
+ *   422 `Vehicle.PartyNotActive` (`inactiveManagerVehicles`), 400
+ *   `Document.NotUsable` for any document (the fake keeps none), then 422
+ *   `Vehicle.Decommissioned`, `Ownership.AlreadyVerified`,
+ *   `Ownership.ClaimPending`, `Ownership.StartInFuture` (after today in UTC;
+ *   no lower bound), in the domain's order; only then an
+ *   `ownershipClaimFailures` entry. A REGISTRATION claim of the managing
+ *   party (the newest record's owner, else the caller) is added
+ *   PENDING_VERIFICATION, the vehicle's ownership status reads
+ *   PENDING_VERIFICATION, and it is answered 201. Bodies are kept in
+ *   `ownershipClaimBodies`.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -731,6 +748,18 @@ export class FakeApi {
   /** Failures for the next current-ownership reads, after its own checks. */
   readonly ownershipCurrentFailures: { status: number; errorCode?: string }[] =
     [];
+  /** Bodies of every `POST /api/vehicles/{id}/ownerships`, in order. */
+  readonly ownershipClaimBodies: unknown[] = [];
+  /**
+   * Failures for claims that pass every check, in order. With `applied: true`
+   * the claim is created first (the answer is lost after the server
+   * committed).
+   */
+  readonly ownershipClaimFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
   /** Plates already registered by someone the caller cannot see. */
   readonly takenPlates: string[] = [];
   /** How many times the master data was requested. */
@@ -826,6 +855,9 @@ export class FakeApi {
       return ownerships[2]
         ? this.currentOwnership(route, vehicleId)
         : this.ownershipHistory(route, vehicleId);
+    }
+    if (ownerships && !ownerships[2] && request.method() === 'POST') {
+      return this.claimOwnership(route, decodeURIComponent(ownerships[1]));
     }
     const vehicleStatus = /^\/api\/vehicles\/([^/]+)\/status$/.exec(path);
     if (vehicleStatus && request.method() === 'POST') {
@@ -1892,6 +1924,122 @@ export class FakeApi {
         sorted.length,
       ),
     });
+  }
+
+  /** Like OwnershipHandler.ClaimAsync (see the class comment). */
+  private claimOwnership(route: Route, vehicleId: string) {
+    const request = route.request();
+    let parsed: unknown;
+    try {
+      parsed = request.postDataJSON();
+    } catch {
+      parsed = undefined;
+    }
+    this.ownershipClaimBodies.push(parsed);
+    if (!GUID.test(vehicleId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    // [ApiController] model validation of ClaimOwnershipRequest.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return modelErrors(route, ['request']);
+    }
+    const body = parsed as Record<string, unknown>;
+    const invalid: string[] = [];
+    const date = body['ownershipStartDate'];
+    if (date === undefined || date === null) {
+      invalid.push('OwnershipStartDate');
+    } else if (typeof date !== 'string' || !isIsoDate(date)) {
+      invalid.push('$.ownershipStartDate');
+    }
+    const documentId = body['supportingDocumentId'];
+    if (
+      !(documentId === undefined || documentId === null) &&
+      !(typeof documentId === 'string' && GUID.test(documentId))
+    ) {
+      invalid.push('$.supportingDocumentId');
+    }
+    if (invalid.length) {
+      return modelErrors(route, invalid);
+    }
+    const startDate = date as string;
+
+    // VehicleLoader.ForManagerChangeAsync(OWNERSHIP.MANAGE).
+    const access = this.vehicleAccessOf(owner, vehicleId);
+    if (!access) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const { summary, permissions } = access;
+    if (
+      summary.relation !== 'MANAGER' ||
+      !permissions.includes('VEHICLES.OWNERSHIP.MANAGE')
+    ) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    const id = summary.id.toLowerCase();
+    if (this.inactiveManagerVehicles.some((v) => v.toLowerCase() === id)) {
+      return problem(route, 422, 'Vehicle.PartyNotActive');
+    }
+    // VehicleInput.CheckDocumentAsync: the fake keeps no documents.
+    if (typeof documentId === 'string') {
+      return problem(route, 400, 'Document.NotUsable');
+    }
+    // Vehicle.ClaimOwnership, in its order.
+    const vehicle = this.vehicleDetails[summary.id] ?? aVehicle(summary);
+    if (vehicle.status === 'DECOMMISSIONED') {
+      return problem(route, 422, 'Vehicle.Decommissioned');
+    }
+    const records = this.ownershipsOf(summary.id);
+    if (records.some((o) => o.status === 'VERIFIED')) {
+      return problem(route, 422, 'Ownership.AlreadyVerified');
+    }
+    if (records.some((o) => o.status === 'PENDING_VERIFICATION')) {
+      return problem(route, 422, 'Ownership.ClaimPending');
+    }
+    if (startDate > new Date().toISOString().slice(0, 10)) {
+      return problem(route, 422, 'Ownership.StartInFuture');
+    }
+
+    const failure = this.ownershipClaimFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    // The managing party: the registering party until ownership is verified.
+    const newest = [...records].sort(
+      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
+    )[0];
+    const now = new Date().toISOString();
+    const claim: VehicleOwnership = {
+      id: `${vehicle.id.slice(0, 24)}${String(records.length + 1).padStart(12, 'c')}`,
+      vehicleId: vehicle.id,
+      ownerType: newest?.ownerType ?? 'USER',
+      ownerUserId: newest ? newest.ownerUserId : owner,
+      ownerOrganizationId: newest?.ownerOrganizationId ?? null,
+      claimType: 'REGISTRATION',
+      ownershipStartDate: startDate,
+      ownershipEndDate: null,
+      status: 'PENDING_VERIFICATION',
+      supportingDocumentId: null,
+      requestedByUserId: owner,
+      verifiedAt: null,
+      verifiedByUserId: null,
+      rejectionReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    records.push(claim);
+    this.vehicleDetails[summary.id] = {
+      ...vehicle,
+      ownershipStatus: 'PENDING_VERIFICATION',
+      updatedAt: now,
+    };
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ status: 201, json: claim });
   }
 
   /** Like OwnershipHandler.GetCurrentAsync (see the class comment). */

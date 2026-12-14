@@ -71,6 +71,11 @@ import {
   VehicleMasterDataState,
   vehicleTypeNames,
 } from './vehicle-master-data';
+import {
+  vehicleOwnershipClaimAllowed,
+  VehicleOwnershipClaimNotice,
+  VehicleOwnershipClaimOutcome,
+} from './vehicle-ownership-claim';
 import { VehicleOwnershipPanel } from './vehicle-ownership-panel';
 import { VehicleSavedNotice } from './vehicle-saved-notice';
 import {
@@ -191,6 +196,25 @@ export class VehicleDetailPage {
    * a status change), back to 1 for another vehicle or user.
    */
   protected readonly ownershipHistoryPage = signal(1);
+  /**
+   * What the last ownership claim came to: kept here because the vehicle is
+   * read again after it, which recreates the ownership panel.
+   */
+  protected readonly ownershipClaimNotice =
+    signal<VehicleOwnershipClaimNotice | null>(null);
+  /**
+   * An ownership claim is being sent: no status change may start meanwhile
+   * (its reload would remove the panel and lose the claim's answer). Cleared
+   * for another vehicle or user.
+   */
+  protected readonly ownershipClaimBusy = signal(false);
+  /**
+   * The user asked to reconcile an unknown claim outcome and the vehicle is
+   * being read again: the panel created after it reports when its reads
+   * establish the state (`ownershipReconciled`). Until then the outcome stays
+   * unknown and no claim is offered; an automatic reload never clears it.
+   */
+  protected readonly ownershipReconciling = signal(false);
 
   protected readonly state = signal<DetailState>({ kind: 'loading' });
   protected readonly masterData = signal<VehicleMasterDataState>({
@@ -246,6 +270,18 @@ export class VehicleDetailPage {
       ? []
       : vehicleStatusActions(vehicle);
   });
+  /**
+   * The vehicle answer allows filing an ownership claim (permissions, status,
+   * ownership status), and no status change is under way or of unknown
+   * outcome (until the vehicle is reloaded); the panel adds what its own
+   * reads show.
+   */
+  protected readonly canClaimOwnership = computed(
+    () =>
+      this.statusMutation().kind === 'idle' &&
+      this.statusNotice()?.kind !== 'unknown' &&
+      vehicleOwnershipClaimAllowed(this.vehicle()),
+  );
   /** The dialog's action, while one is being confirmed or sent. */
   protected readonly statusDialog = computed(() => {
     const mutation = this.statusMutation();
@@ -434,6 +470,9 @@ export class VehicleDetailPage {
             shown = key;
             this.cancelStatusChange();
             this.ownershipHistoryPage.set(1);
+            this.ownershipClaimNotice.set(null);
+            this.ownershipClaimBusy.set(false);
+            this.ownershipReconciling.set(false);
           }
         }),
         switchMap(([vehicleId, userId]) =>
@@ -466,11 +505,75 @@ export class VehicleDetailPage {
 
   /** Opens the confirmation of a status change; nothing is sent yet. */
   protected askStatusChange(action: VehicleStatusAction): void {
-    if (this.statusMutation().kind !== 'idle') {
+    if (this.statusMutation().kind !== 'idle' || this.ownershipClaimBusy()) {
       return;
     }
     this.statusNotice.set(null);
+    this.clearOwnershipClaimNotice();
     this.statusMutation.set({ kind: 'confirming', action });
+  }
+
+  /**
+   * An ownership claim was answered (or may have been): read the vehicle
+   * again (its ownership status and permissions are the API's), which reads
+   * the current ownership and the history again too. Never resends it.
+   */
+  protected ownershipClaimSettled(outcome: VehicleOwnershipClaimOutcome): void {
+    const loaded = this.state().kind === 'loaded';
+    // Not loaded: the panel went away while sending (this vehicle is being
+    // read again). Kept only while the claim is still this page's: another
+    // vehicle or user cleared the busy state first.
+    if (!loaded && !(outcome.kind === 'unknown' && this.ownershipClaimBusy())) {
+      return;
+    }
+    this.statusNotice.set(null);
+    if (outcome.kind === 'not-found') {
+      this.ownershipClaimNotice.set(null);
+      this.state.set({ kind: 'not-found' });
+      return;
+    }
+    this.ownershipClaimNotice.set(outcome);
+    this.ownershipReconciling.set(false);
+    if (loaded) {
+      this.retries.next();
+    }
+  }
+
+  /** "Tải lại thông tin sở hữu": reads the vehicle and its ownership again. */
+  protected reconcileOwnershipClaim(): void {
+    if (
+      this.ownershipClaimNotice()?.kind === 'unknown' &&
+      this.state().kind === 'loaded'
+    ) {
+      this.ownershipReconciling.set(true);
+      this.retries.next();
+    }
+  }
+
+  /**
+   * The reads after the requested reload establish the state: the outcome is
+   * no longer unknown. Whether a claim is offered again is then decided by
+   * those answers alone (no pending or verified claim, still allowed).
+   */
+  protected ownershipReconciled(): void {
+    if (
+      this.ownershipReconciling() &&
+      this.ownershipClaimNotice()?.kind === 'unknown'
+    ) {
+      this.ownershipReconciling.set(false);
+      this.ownershipClaimNotice.set(null);
+    }
+  }
+
+  /** Clears a claim's notice, except an unknown outcome (only reconciled). */
+  private clearOwnershipClaimNotice(): void {
+    if (this.ownershipClaimNotice()?.kind !== 'unknown') {
+      this.ownershipClaimNotice.set(null);
+    }
+  }
+
+  protected ownershipClaimBusyChanged(busy: boolean): void {
+    this.ownershipClaimBusy.set(busy);
   }
 
   protected closeStatusDialog(): void {
@@ -485,7 +588,8 @@ export class VehicleDetailPage {
     const vehicle = this.vehicle();
     if (
       (mutation.kind !== 'confirming' && mutation.kind !== 'failed') ||
-      !vehicle
+      !vehicle ||
+      this.ownershipClaimBusy()
     ) {
       return;
     }
@@ -506,6 +610,7 @@ export class VehicleDetailPage {
           }
           this.statusMutation.set({ kind: 'idle' });
           this.statusNotice.set({ kind: 'changed', target: action });
+          this.clearOwnershipClaimNotice();
           // Read the vehicle again: its status and permissions are the API's.
           this.retries.next();
         },

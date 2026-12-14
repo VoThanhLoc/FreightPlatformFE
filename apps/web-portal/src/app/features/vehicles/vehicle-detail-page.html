@@ -24,7 +24,7 @@
     [attr.data-target]="action.target"
     [severity]="action.danger ? 'danger' : 'secondary'"
     [outlined]="true"
-    [disabled]="statusMutation().kind !== 'idle'"
+    [disabled]="statusMutation().kind !== 'idle' || ownershipClaimBusy()"
     (click)="askStatusChange(action)"
   >
     <i [class]="action.icon" pButtonIcon aria-hidden="true"></i>
@@ -151,6 +151,13 @@
   <fp-vehicle-ownership-panel
     [vehicleId]="vehicle.id"
     [(historyPage)]="ownershipHistoryPage"
+    [claimAllowed]="canClaimOwnership()"
+    [claimNotice]="ownershipClaimNotice()"
+    (claimSettled)="ownershipClaimSettled($event)"
+    (claimBusy)="ownershipClaimBusyChanged($event)"
+    [reconciling]="ownershipReconciling()"
+    (reconcileRequested)="reconcileOwnershipClaim()"
+    (reconciled)="ownershipReconciled()"
   />
   } } } } @if (statusDialog(); as dialog) {
   <fp-ui-confirm-dialog
