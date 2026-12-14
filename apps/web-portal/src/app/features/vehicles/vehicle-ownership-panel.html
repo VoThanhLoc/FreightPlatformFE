@@ -10,6 +10,12 @@
     Đã tạo yêu cầu xác nhận quyền sở hữu. Yêu cầu đang chờ nền tảng xác minh;
     phương tiện chưa có chủ sở hữu được xác minh cho đến khi đó.
   </p>
+  } @case ('withdrawn') {
+  <p class="claim-notice withdrawn" role="status">
+    <i class="pi pi-check-circle" aria-hidden="true"></i>
+    Đã thu hồi yêu cầu. Bản ghi được chuyển sang trạng thái Đã hủy và vẫn được
+    giữ trong lịch sử sở hữu.
+  </p>
   } @case ('rejected') {
   <div class="claim-notice rejected" role="alert">
     <p>
@@ -24,9 +30,11 @@
   <div class="claim-notice unknown" role="alert">
     <p>
       <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
-      Chưa xác nhận được kết quả tạo yêu cầu xác nhận quyền sở hữu. Yêu cầu có
-      thể đã được tạo. Hãy tải lại thông tin sở hữu để kiểm tra trước khi tạo
-      yêu cầu mới.
+      @if (notice.operation === 'withdraw') { Chưa xác nhận được kết quả thu hồi
+      yêu cầu sở hữu. Yêu cầu có thể đã được thu hồi. Hãy tải lại thông tin sở
+      hữu để kiểm tra trước khi thao tác tiếp. } @else { Chưa xác nhận được kết
+      quả tạo yêu cầu xác nhận quyền sở hữu. Yêu cầu có thể đã được tạo. Hãy tải
+      lại thông tin sở hữu để kiểm tra trước khi tạo yêu cầu mới. }
     </p>
     @if (notice.traceId; as traceId) {
     <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
@@ -210,7 +218,11 @@
     } @else {
     <ol class="records" aria-label="Các bản ghi sở hữu">
       @for (record of historyRecords(); track record.id) {
-      <li class="record" [attr.data-status]="record.status">
+      <li
+        class="record"
+        [attr.data-status]="record.status"
+        [attr.data-ownership-id]="record.id"
+      >
         <div class="record-head">
           <fp-ui-status-tag
             [status]="record.status"
@@ -218,6 +230,23 @@
             [severity]="record.severity"
           />
           <span class="claim-type">{{ record.claimType }}</span>
+          @if (record.withdrawable) {
+          <button
+            pButton
+            type="button"
+            size="small"
+            class="withdraw"
+            severity="danger"
+            [outlined]="true"
+            [attr.aria-label]="record.withdrawLabel"
+            [loading]="record.withdrawing"
+            [disabled]="record.withdrawing"
+            (click)="askWithdraw(record.ownership)"
+          >
+            <i class="pi pi-undo" pButtonIcon aria-hidden="true"></i>
+            <span pButtonLabel>Thu hồi</span>
+          </button>
+          }
         </div>
         <dl class="fields">
           @for (field of record.fields; track field.label) {
@@ -268,4 +297,26 @@
   <fp-ui-loading-state message="Đang tải lịch sử sở hữu…" />
   }
 </section>
+} @if (withdrawDialog(); as dialog) {
+<fp-ui-confirm-dialog
+  [open]="true"
+  heading="Thu hồi yêu cầu sở hữu?"
+  [message]="dialog.summary"
+  confirmLabel="Thu hồi"
+  cancelLabel="Hủy"
+  [danger]="true"
+  [busy]="dialog.sending"
+  (confirmed)="confirmWithdraw()"
+  (cancelled)="cancelWithdraw()"
+>
+  <p class="withdraw-effect">
+    Sau khi thu hồi, yêu cầu không còn được nền tảng xác minh. Có thể tạo yêu
+    cầu mới sau đó.
+  </p>
+  @if (dialog.failure; as failure) {
+  <p class="withdraw-error" role="alert">{{ failure.message }}</p>
+  @if (failure.error.traceId; as traceId) {
+  <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+  } }
+</fp-ui-confirm-dialog>
 }

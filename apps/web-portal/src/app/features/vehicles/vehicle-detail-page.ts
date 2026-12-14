@@ -77,6 +77,7 @@ import {
   VehicleOwnershipClaimOutcome,
 } from './vehicle-ownership-claim';
 import { VehicleOwnershipPanel } from './vehicle-ownership-panel';
+import { vehicleOwnershipWithdrawAllowed } from './vehicle-ownership-withdrawal';
 import { VehicleSavedNotice } from './vehicle-saved-notice';
 import {
   VEHICLE_STATUS_ERROR_MESSAGES,
@@ -197,13 +198,14 @@ export class VehicleDetailPage {
    */
   protected readonly ownershipHistoryPage = signal(1);
   /**
-   * What the last ownership claim came to: kept here because the vehicle is
-   * read again after it, which recreates the ownership panel.
+   * What the last ownership change (a claim or a withdrawal) came to: kept
+   * here because the vehicle is read again after it, which recreates the
+   * ownership panel.
    */
   protected readonly ownershipClaimNotice =
     signal<VehicleOwnershipClaimNotice | null>(null);
   /**
-   * An ownership claim is being sent: no status change may start meanwhile
+   * An ownership claim or withdrawal is being sent: no status change may start meanwhile
    * (its reload would remove the panel and lose the claim's answer). Cleared
    * for another vehicle or user.
    */
@@ -281,6 +283,17 @@ export class VehicleDetailPage {
       this.statusMutation().kind === 'idle' &&
       this.statusNotice()?.kind !== 'unknown' &&
       vehicleOwnershipClaimAllowed(this.vehicle()),
+  );
+  /**
+   * The vehicle answer allows withdrawing a pending ownership record
+   * (permissions, status), and no status change is under way or of unknown
+   * outcome; the panel adds what its history shows.
+   */
+  protected readonly canWithdrawOwnership = computed(
+    () =>
+      this.statusMutation().kind === 'idle' &&
+      this.statusNotice()?.kind !== 'unknown' &&
+      vehicleOwnershipWithdrawAllowed(this.vehicle()),
   );
   /** The dialog's action, while one is being confirmed or sent. */
   protected readonly statusDialog = computed(() => {
@@ -514,7 +527,7 @@ export class VehicleDetailPage {
   }
 
   /**
-   * An ownership claim was answered (or may have been): read the vehicle
+   * An ownership claim or withdrawal was answered (or may have been): read the vehicle
    * again (its ownership status and permissions are the API's), which reads
    * the current ownership and the history again too. Never resends it.
    */

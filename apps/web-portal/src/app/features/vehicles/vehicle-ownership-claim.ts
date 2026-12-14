@@ -100,21 +100,35 @@ export const VEHICLE_OWNERSHIP_CLAIM_ERROR_MESSAGES: Readonly<
     'Giấy tờ chứng minh không dùng được cho yêu cầu này.',
 };
 
-/** How a claim the API answered (or may have) ended, for the detail page. */
+/** The ownership changes this section sends: a claim, or a withdrawal. */
+export type VehicleOwnershipOperation = 'claim' | 'withdraw';
+
+/**
+ * How an ownership change the API answered (or may have) ended, for the
+ * detail page: a claim (`POST …/ownerships`) or the withdrawal of a pending
+ * record (`POST …/ownerships/{id}/withdraw`).
+ */
 export type VehicleOwnershipClaimOutcome =
   | { readonly kind: 'created'; readonly ownership: VehicleOwnership }
-  /** The API refused it (403, 409, 422): nothing was created. */
+  /** The record the API returned, now `CANCELLED`. */
+  | { readonly kind: 'withdrawn'; readonly ownership: VehicleOwnership }
+  /** The API refused it (400, 403, 404 record, 409, 422): nothing changed. */
   | {
       readonly kind: 'rejected';
+      readonly operation: VehicleOwnershipOperation;
       readonly message: string;
       readonly traceId: string | null;
     }
-  /** No answer says whether it was created: never resent. */
-  | { readonly kind: 'unknown'; readonly traceId: string | null }
-  /** 404: the vehicle is gone (or no longer related to the caller). */
+  /** No answer says whether it was applied: never resent. */
+  | {
+      readonly kind: 'unknown';
+      readonly operation: VehicleOwnershipOperation;
+      readonly traceId: string | null;
+    }
+  /** 404 `Vehicle.NotFound`: the vehicle is gone (or no longer related). */
   | { readonly kind: 'not-found' };
 
-/** What the detail page shows in the ownership section after a claim. */
+/** What the detail page shows in the ownership section after a change. */
 export type VehicleOwnershipClaimNotice = Exclude<
   VehicleOwnershipClaimOutcome,
   { readonly kind: 'not-found' }
@@ -129,6 +143,22 @@ export type VehicleOwnershipClaimNotice = Exclude<
 export function ownershipClaimOutcomeUnknown(
   failure: ApiErrorDescription,
 ): boolean {
+  return ownershipChangeOutcomeUnknown(
+    failure,
+    /\/api\/vehicles\/[^/]+\/ownerships$/,
+  );
+}
+
+/**
+ * Whether a failed ownership change may have been applied anyway: a network
+ * failure, or a 5xx of the change itself (its URL path matching `path`), not
+ * of another request such as the session refresh; never after a session that
+ * could not be renewed before sending.
+ */
+export function ownershipChangeOutcomeUnknown(
+  failure: ApiErrorDescription,
+  path: RegExp,
+): boolean {
   if (failure.kind !== 'unavailable') {
     return false;
   }
@@ -137,8 +167,7 @@ export function ownershipClaimOutcomeUnknown(
     return false;
   }
   if (cause instanceof HttpErrorResponse && cause.url) {
-    const path = new URL(cause.url, 'http://origin').pathname;
-    return /\/api\/vehicles\/[^/]+\/ownerships$/.test(path);
+    return path.test(new URL(cause.url, 'http://origin').pathname);
   }
   return true;
 }

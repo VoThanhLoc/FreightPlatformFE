@@ -146,7 +146,8 @@ code {
     margin: 0;
   }
 
-  &.created {
+  &.created,
+  &.withdrawn {
     color: var(--fp-color-success, var(--fp-color-primary));
   }
 
@@ -214,4 +215,19 @@ code {
   display: flex;
   flex-wrap: wrap;
   gap: var(--fp-space-2);
+}
+
+// The withdrawal of a pending record: at the end of its heading row.
+.withdraw {
+  margin-left: auto;
+}
+
+.withdraw-effect {
+  margin: var(--fp-space-3) 0 0;
+  color: var(--fp-color-text-muted);
+}
+
+.withdraw-error {
+  margin: var(--fp-space-3) 0 0;
+  color: var(--fp-color-danger, currentcolor);
 }

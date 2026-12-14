@@ -28,6 +28,7 @@ import {
   VehicleOwnershipErrorCodes,
 } from '@freight-platform/models';
 import {
+  ConfirmDialog,
   EmptyState,
   ErrorState,
   FieldError,
@@ -69,6 +70,11 @@ import {
   VehicleOwnershipClaimNotice,
   VehicleOwnershipClaimOutcome,
 } from './vehicle-ownership-claim';
+import {
+  ownershipWithdrawOutcomeUnknown,
+  ownershipWithdrawSummary,
+  VEHICLE_OWNERSHIP_WITHDRAW_ERROR_MESSAGES,
+} from './vehicle-ownership-withdrawal';
 import { utcToday } from './vehicle-specification';
 
 /** Messages of the codes these reads can answer (others: the built-in ones). */
@@ -113,6 +119,20 @@ type ClaimState =
     }
   | { readonly kind: 'sending' };
 
+/** The withdrawal of one pending record: being confirmed, or sent (once). */
+type WithdrawState =
+  | { readonly kind: 'closed' }
+  /**
+   * `failure`: refused before anything was applied (429, a session that could
+   * not be renewed before sending); the user may confirm again.
+   */
+  | {
+      readonly kind: 'confirming';
+      readonly ownership: VehicleOwnership;
+      readonly failure: ApiErrorDescription | null;
+    }
+  | { readonly kind: 'sending'; readonly ownership: VehicleOwnership };
+
 /** Id of the claim form's date input. */
 export const OWNERSHIP_CLAIM_DATE_ID = 'fp-vehicle-ownership-claim-date';
 
@@ -148,6 +168,14 @@ const SEVERITY_OF: Readonly<Record<string, StatusSeverity>> =
  * sent the page is told (`claimBusy`), so no status change runs alongside it;
  * a panel removed while sending reports the outcome as unknown, since
  * cancelling the request does not undo it on the server.
+ *
+ * A pending record of the history (a REGISTRATION claim or a TRANSFER) can be
+ * withdrawn (`POST …/ownerships/{id}/withdraw`) when the vehicle answer allows
+ * it (`withdrawAllowed`, see `vehicleOwnershipWithdrawAllowed`), after a
+ * confirmation, once. Its outcome goes the same way as a claim's: to the page
+ * (`claimSettled`), which reads the vehicle again; an unknown outcome is never
+ * resent and blocks every ownership change until reconciled. `claimBusy`
+ * covers both: one ownership change at a time, and no status change alongside.
  */
 @Component({
   selector: 'fp-vehicle-ownership-panel',
@@ -157,6 +185,7 @@ const SEVERITY_OF: Readonly<Record<string, StatusSeverity>> =
     ErrorState,
     FieldError,
     InputTextModule,
+    ConfirmDialog,
     LoadingState,
     ReactiveFormsModule,
     StatusTag,
@@ -175,10 +204,22 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   readonly claimAllowed = input(false);
   /** The last claim's outcome, kept by the detail page across reloads. */
   readonly claimNotice = input<VehicleOwnershipClaimNotice | null>(null);
-  /** A claim was answered (or may have been): the detail page reloads. */
+  /**
+   * The vehicle answer allows withdrawing a pending record
+   * (`vehicleOwnershipWithdrawAllowed`).
+   */
+  readonly withdrawAllowed = input(false);
+  /**
+   * A claim or a withdrawal was answered (or may have been): the detail page
+   * reloads.
+   */
   readonly claimSettled = output<VehicleOwnershipClaimOutcome>();
-  /** A claim is being sent (`true`) or no longer is (`false`). */
+  /**
+   * A claim or a withdrawal is being sent (`true`) or no longer is (`false`).
+   */
   readonly claimBusy = output<boolean>();
+  /** What `claimBusy` last told the page. */
+  private busySent = false;
   /**
    * The user asked to reconcile an unknown claim outcome: this panel was
    * created by the reload that followed, so its reads are the latest.
@@ -220,6 +261,9 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   protected readonly claimDateErrorId = fieldErrorId(OWNERSHIP_CLAIM_DATE_ID);
   private claimRequest: Subscription | null = null;
 
+  protected readonly withdrawal = signal<WithdrawState>({ kind: 'closed' });
+  private withdrawRequest: Subscription | null = null;
+
   protected readonly current = signal<CurrentState>({ kind: 'loading' });
   protected readonly history = signal<HistoryState>({
     kind: 'loading',
@@ -255,9 +299,30 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   protected readonly historyBusy = computed(
     () => this.history().kind === 'loading',
   );
+  /**
+   * A pending record may be withdrawn now: the vehicle answer allows it, no
+   * ownership change is open, under way or of unknown outcome, and the
+   * history on screen is the latest answer (not a page still loading).
+   */
+  private readonly canWithdraw = computed(
+    () =>
+      this.withdrawAllowed() &&
+      this.claimNotice()?.kind !== 'unknown' &&
+      this.claim().kind === 'closed' &&
+      this.history().kind === 'loaded',
+  );
   protected readonly historyRecords = computed(() =>
     (this.historyResult()?.items ?? []).map((ownership) => ({
       id: ownership.id,
+      ownership,
+      withdrawable:
+        ownership.status === 'PENDING_VERIFICATION' &&
+        (this.canWithdraw() || this.withdrawingId() === ownership.id),
+      withdrawing: this.withdrawingId() === ownership.id,
+      withdrawLabel: `Thu hồi yêu cầu ${vehicleLabelOf(
+        VEHICLE_OWNERSHIP_CLAIM_TYPE_LABELS,
+        ownership.claimType,
+      ).toLowerCase()} từ ngày ${formatVehicleDate(ownership.ownershipStartDate)}`,
       status: ownership.status,
       statusLabel: vehicleLabelOf(
         VEHICLE_OWNERSHIP_STATUS_LABELS,
@@ -283,6 +348,8 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
       // Created, or not known yet: no new claim until reconciled.
       this.claimNotice()?.kind !== 'created' &&
       this.claimNotice()?.kind !== 'unknown' &&
+      // One ownership change at a time.
+      this.withdrawal().kind === 'closed' &&
       this.current().kind === 'none' &&
       history.kind === 'loaded' &&
       !history.result.items.some(
@@ -293,6 +360,22 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
   protected readonly claimSending = computed(
     () => this.claim().kind === 'sending',
   );
+  /** The record whose withdrawal is being confirmed or sent. */
+  private readonly withdrawingId = computed(() => {
+    const state = this.withdrawal();
+    return state.kind === 'closed' ? null : state.ownership.id;
+  });
+  /** The confirmation shown, if any. */
+  protected readonly withdrawDialog = computed(() => {
+    const state = this.withdrawal();
+    return state.kind === 'closed'
+      ? null
+      : {
+          summary: ownershipWithdrawSummary(state.ownership),
+          sending: state.kind === 'sending',
+          failure: state.kind === 'confirming' ? state.failure : null,
+        };
+  });
   /** The form is shown: open and still allowed, or being sent. */
   protected readonly claimFormShown = computed(() => {
     const kind = this.claim().kind;
@@ -364,7 +447,10 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
     // Another vehicle or user: a claim of the one before must not reach it.
     combineLatest([vehicleId$, userId$])
       .pipe(takeUntilDestroyed())
-      .subscribe(() => this.closeClaim(true));
+      .subscribe(() => {
+        this.closeClaim(true);
+        this.closeWithdrawal(true);
+      });
     this.claimForm.controls.ownershipStartDate.valueChanges
       .pipe(takeUntilDestroyed())
       .subscribe(() => this.claimDateServerError.set(null));
@@ -408,14 +494,29 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     if (this.claim().kind === 'sending') {
-      this.claimSettled.emit({ kind: 'unknown', traceId: null });
+      this.claimSettled.emit({
+        kind: 'unknown',
+        operation: 'claim',
+        traceId: null,
+      });
+    } else if (this.withdrawal().kind === 'sending') {
+      this.claimSettled.emit({
+        kind: 'unknown',
+        operation: 'withdraw',
+        traceId: null,
+      });
     }
     this.closeClaim(true);
+    this.closeWithdrawal(true);
   }
 
   /** Opens the claim form; nothing is sent yet. */
   protected openClaim(): void {
-    if (this.claim().kind !== 'closed' || !this.canClaim()) {
+    if (
+      this.claim().kind !== 'closed' ||
+      this.withdrawal().kind !== 'closed' ||
+      !this.canClaim()
+    ) {
       return;
     }
     this.today.set(utcToday());
@@ -491,7 +592,11 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
           return;
         }
         this.closeClaim(false);
-        this.claimSettled.emit({ kind: 'unknown', traceId });
+        this.claimSettled.emit({
+          kind: 'unknown',
+          operation: 'claim',
+          traceId,
+        });
         return;
       case 'business-rule':
         // The date (today in UTC moved on the server's side): fix and resend.
@@ -509,13 +614,18 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
       default:
         // An answer this panel does not know: the outcome is unknown.
         this.closeClaim(false);
-        this.claimSettled.emit({ kind: 'unknown', traceId });
+        this.claimSettled.emit({
+          kind: 'unknown',
+          operation: 'claim',
+          traceId,
+        });
         return;
     }
     // Refused by a rule or the permissions: show why; the page reloads.
     this.closeClaim(false);
     this.claimSettled.emit({
       kind: 'rejected',
+      operation: 'claim',
       message: failure.message,
       traceId,
     });
@@ -534,10 +644,140 @@ export class VehicleOwnershipPanel implements OnInit, OnDestroy {
 
   /** Sets the form's state, telling the page when sending starts or ends. */
   private setClaim(state: ClaimState): void {
-    const wasSending = this.claim().kind === 'sending';
     this.claim.set(state);
-    if (wasSending !== (state.kind === 'sending')) {
-      this.claimBusy.emit(!wasSending);
+    this.syncBusy();
+  }
+
+  /** Asks to confirm the withdrawal of a pending record; nothing is sent yet. */
+  protected askWithdraw(ownership: VehicleOwnership): void {
+    if (
+      this.withdrawal().kind !== 'closed' ||
+      !this.canWithdraw() ||
+      ownership.status !== 'PENDING_VERIFICATION'
+    ) {
+      return;
+    }
+    this.setWithdrawal({ kind: 'confirming', ownership, failure: null });
+  }
+
+  protected cancelWithdraw(): void {
+    if (this.withdrawal().kind === 'confirming') {
+      this.closeWithdrawal(false);
+    }
+  }
+
+  /** Sends the confirmed withdrawal once, if it is still allowed. */
+  protected confirmWithdraw(): void {
+    const state = this.withdrawal();
+    if (state.kind !== 'confirming') {
+      return; // Already sending: a second click sends nothing.
+    }
+    const ownership = state.ownership;
+    // Still offered by the answers on screen (vehicle, history).
+    const history = this.history();
+    if (
+      !this.canWithdraw() ||
+      history.kind !== 'loaded' ||
+      !history.result.items.some(
+        (o) => o.id === ownership.id && o.status === 'PENDING_VERIFICATION',
+      )
+    ) {
+      this.closeWithdrawal(false);
+      return;
+    }
+    this.setWithdrawal({ kind: 'sending', ownership });
+    this.withdrawRequest = this.api
+      .withdrawOwnership(this.vehicleId(), ownership.id)
+      .subscribe({
+        next: (withdrawn) => {
+          this.closeWithdrawal(false);
+          this.claimSettled.emit({ kind: 'withdrawn', ownership: withdrawn });
+        },
+        error: (cause: unknown) => this.withdrawFailed(ownership, cause),
+      });
+  }
+
+  private withdrawFailed(ownership: VehicleOwnership, cause: unknown): void {
+    const failure = describeApiError(cause, {
+      messages: VEHICLE_OWNERSHIP_WITHDRAW_ERROR_MESSAGES,
+    });
+    const traceId = failure.error.traceId;
+    switch (failure.kind) {
+      // The session moved on (or ended): the page follows the session.
+      case 'session-changed':
+      case 'unauthenticated':
+        this.closeWithdrawal(false);
+        return;
+      case 'not-found':
+        // The record is not on this vehicle: refused; the page reloads.
+        if (failure.error.errorCode === VehicleOwnershipErrorCodes.NotFound) {
+          break;
+        }
+        this.closeWithdrawal(false);
+        this.claimSettled.emit({ kind: 'not-found' });
+        return;
+      // Refused before anything was applied: may be confirmed again.
+      case 'rate-limited':
+        this.setWithdrawal({ kind: 'confirming', ownership, failure });
+        return;
+      case 'unavailable':
+        if (!ownershipWithdrawOutcomeUnknown(failure)) {
+          this.setWithdrawal({ kind: 'confirming', ownership, failure });
+          return;
+        }
+        this.closeWithdrawal(false);
+        this.claimSettled.emit({
+          kind: 'unknown',
+          operation: 'withdraw',
+          traceId,
+        });
+        return;
+      case 'validation':
+      case 'forbidden':
+      case 'conflict':
+      case 'business-rule':
+        break;
+      default:
+        // An answer this panel does not know: the outcome is unknown.
+        this.closeWithdrawal(false);
+        this.claimSettled.emit({
+          kind: 'unknown',
+          operation: 'withdraw',
+          traceId,
+        });
+        return;
+    }
+    // Refused by a rule or the permissions: show why; the page reloads.
+    this.closeWithdrawal(false);
+    this.claimSettled.emit({
+      kind: 'rejected',
+      operation: 'withdraw',
+      message: failure.message,
+      traceId,
+    });
+  }
+
+  /** Closes the confirmation; `cancel`: drops a request in flight (its answer too). */
+  private closeWithdrawal(cancel: boolean): void {
+    if (cancel) {
+      this.withdrawRequest?.unsubscribe();
+    }
+    this.withdrawRequest = null;
+    this.setWithdrawal({ kind: 'closed' });
+  }
+
+  private setWithdrawal(state: WithdrawState): void {
+    this.withdrawal.set(state);
+    this.syncBusy();
+  }
+
+  /** Tells the page when a claim or a withdrawal starts or stops being sent. */
+  private syncBusy(): void {
+    const busy =
+      this.claim().kind === 'sending' || this.withdrawal().kind === 'sending';
+    if (busy !== this.busySent) {
+      this.busySent = busy;
+      this.claimBusy.emit(busy);
     }
   }
 

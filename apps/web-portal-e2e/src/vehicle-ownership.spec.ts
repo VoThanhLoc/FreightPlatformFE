@@ -850,3 +850,403 @@ test.describe('fake API: ownership claims', () => {
     expect((await post(unverified.id, valid)).status).toBe(201);
   });
 });
+
+/** A pending REGISTRATION claim of `unverified` (as registration files it). */
+const pendingRegistration = aVehicleOwnership({
+  id: '0193a8c0-0000-7000-8000-0000000ec001',
+  vehicleId: unverified.id,
+  ownerUserId: user.id,
+  claimType: 'REGISTRATION',
+  ownershipStartDate: '2026-03-01',
+  status: 'PENDING_VERIFICATION',
+  createdAt: '2026-03-01T03:00:00+00:00',
+});
+/** A pending TRANSFER of `owned` from its verified owner to another user. */
+const pendingTransfer = aVehicleOwnership({
+  id: '0193a8c0-0000-7000-8000-0000000eb003',
+  vehicleId: owned.id,
+  ownerUserId: '0193a8c0-0000-7000-8000-0000000000a9',
+  claimType: 'TRANSFER',
+  ownershipStartDate: '2026-09-01',
+  status: 'PENDING_VERIFICATION',
+  createdAt: '2026-09-01T03:00:00+00:00',
+});
+
+/** `unverified` with its registration claim pending. */
+function withPendingRegistration(api: FakeApi) {
+  api.vehicleDetails[unverified.id] = aVehicle({
+    ...unverified,
+    ownershipStatus: 'PENDING_VERIFICATION',
+  });
+  api.vehicleOwnerships[unverified.id] = [{ ...pendingRegistration }];
+}
+
+/** `owned` with a transfer pending besides its verified owner. */
+function withPendingTransfer(api: FakeApi) {
+  api.vehicleOwnerships[owned.id] = [
+    endedUser,
+    verifiedOrg,
+    { ...pendingTransfer },
+  ];
+}
+
+test.describe('vehicle ownership withdrawal', () => {
+  const recordOf = (page: Page, id: string) =>
+    history(page).locator(`.record[data-ownership-id="${id}"]`);
+  const withdrawButtons = (page: Page) =>
+    history(page).getByRole('button', { name: /^Thu hồi yêu cầu/ });
+  const dialog = (page: Page) => page.getByRole('alertdialog');
+  const notice = (page: Page) => current(page).locator('.claim-notice');
+  const ownershipField = (page: Page) =>
+    fieldOf(page.locator('section[data-section="general"]'), 'Xác minh sở hữu');
+  const claimButton = (page: Page) =>
+    page.getByRole('button', { name: 'Tạo yêu cầu xác nhận quyền sở hữu' });
+
+  async function withdraw(page: Page, id: string) {
+    await recordOf(page, id).getByRole('button').click();
+    await dialog(page).getByRole('button', { name: 'Thu hồi' }).click();
+  }
+
+  test('withdraws a pending registration claim: kept in the history, cancelled, and a new claim offered', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, unverified, withPendingRegistration);
+    await expect(ownershipField(page)).toHaveText('Chờ xác minh');
+    await expect(withdrawButtons(page)).toHaveCount(1);
+    await expect(claimButton(page)).toHaveCount(0);
+
+    await recordOf(page, pendingRegistration.id).getByRole('button').click();
+    await expect(dialog(page)).toContainText('Thu hồi yêu cầu sở hữu?');
+    await expect(dialog(page)).toContainText(
+      `Yêu cầu đăng ký xe từ ngày 1 thg 3, 2026 (mã ${pendingRegistration.id})`,
+    );
+    await dialog(page).getByRole('button', { name: 'Thu hồi' }).click();
+
+    await expect(notice(page)).toContainText('Đã thu hồi yêu cầu.');
+    await expect(dialog(page)).toHaveCount(0);
+    expect(api.ownershipWithdrawRequests).toEqual([
+      `/api/vehicles/${unverified.id}/ownerships/${pendingRegistration.id}/withdraw`,
+    ]);
+    // Read again from the API: the vehicle, the current owner, the history.
+    await expect(ownershipField(page)).toHaveText('Chưa xác minh');
+    await expect(records(page)).toHaveCount(1);
+    await expect(recordOf(page, pendingRegistration.id)).toHaveAttribute(
+      'data-status',
+      'CANCELLED',
+    );
+    await expect(
+      recordOf(page, pendingRegistration.id).locator('fp-ui-status-tag'),
+    ).toHaveText('Đã hủy');
+    await expect(withdrawButtons(page)).toHaveCount(0);
+    await expect(claimButton(page)).toBeVisible();
+    expect(api.ownershipHistoryQueries).toEqual(['', '']);
+  });
+
+  test('withdraws a pending transfer; the verified owner stays the owner', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, owned, withPendingTransfer);
+    await expect(withdrawButtons(page)).toHaveCount(1);
+    await expect(withdrawButtons(page)).toHaveAccessibleName(
+      'Thu hồi yêu cầu chuyển nhượng từ ngày 1 thg 9, 2026',
+    );
+
+    await withdraw(page, pendingTransfer.id);
+
+    await expect(notice(page)).toContainText('Đã thu hồi yêu cầu.');
+    await expect(recordOf(page, pendingTransfer.id)).toHaveAttribute(
+      'data-status',
+      'CANCELLED',
+    );
+    await expect(records(page)).toHaveCount(3);
+    await expect(current(page).locator('.verified')).toHaveText('Đã xác minh');
+    await expect(fieldOf(current(page), 'Mã tổ chức')).toHaveText(ORG);
+    await expect(ownershipField(page)).toHaveText('Đã xác minh');
+    expect(api.ownershipWithdrawRequests).toHaveLength(1);
+  });
+
+  test('sends nothing when the confirmation is cancelled', async ({ page }) => {
+    const api = await openVehicle(page, unverified, withPendingRegistration);
+    await recordOf(page, pendingRegistration.id).getByRole('button').click();
+    await dialog(page).getByRole('button', { name: 'Hủy' }).click();
+
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(recordOf(page, pendingRegistration.id)).toHaveAttribute(
+      'data-status',
+      'PENDING_VERIFICATION',
+    );
+    await expect(withdrawButtons(page)).toHaveCount(1);
+    expect(api.ownershipWithdrawRequests).toEqual([]);
+  });
+
+  test('is not offered without OWNERSHIP.MANAGE, even to the managing party', async ({
+    page,
+  }) => {
+    await openVehicle(page, unverified, (api) => {
+      withPendingRegistration(api);
+      api.vehiclePermissions[user.id] = {
+        [unverified.id]: ['VEHICLES.VEHICLE.READ', 'VEHICLES.VEHICLE.MANAGE'],
+      };
+    });
+    await expect(recordOf(page, pendingRegistration.id)).toBeVisible();
+    await expect(withdrawButtons(page)).toHaveCount(0);
+  });
+
+  test('is not offered on records that are not pending', async ({ page }) => {
+    await openVehicle(page, owned);
+    await expect(records(page)).toHaveCount(2);
+    await expect(withdrawButtons(page)).toHaveCount(0);
+  });
+
+  test('shows the API’s refusal and reads the ownership again', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, unverified, (fake) => {
+      withPendingRegistration(fake);
+      fake.ownershipWithdrawFailures.push({
+        status: 422,
+        errorCode: 'Ownership.NotPending',
+      });
+    });
+    await withdraw(page, pendingRegistration.id);
+
+    await expect(notice(page)).toContainText(
+      'Yêu cầu này không còn chờ xác minh nên không thể thu hồi.',
+    );
+    await expect.poll(() => api.ownershipHistoryQueries.length).toBe(2);
+    await expect(recordOf(page, pendingRegistration.id)).toHaveAttribute(
+      'data-status',
+      'PENDING_VERIFICATION',
+    );
+    expect(api.ownershipWithdrawRequests).toHaveLength(1);
+  });
+
+  test('never resends when the outcome is unknown; reloading on request tells what happened', async ({
+    page,
+  }) => {
+    const api = await openVehicle(page, unverified, (fake) => {
+      withPendingRegistration(fake);
+      // Withdrawn, but the answer is lost.
+      fake.ownershipWithdrawFailures.push({ status: 503, applied: true });
+    });
+    await withdraw(page, pendingRegistration.id);
+
+    await expect(notice(page)).toContainText('Yêu cầu có thể đã được thu hồi.');
+    // The automatic reload shows it cancelled: still no change offered until
+    // the user asks to reload.
+    await expect.poll(() => api.ownershipHistoryQueries.length).toBe(2);
+    await expect(recordOf(page, pendingRegistration.id)).toHaveAttribute(
+      'data-status',
+      'CANCELLED',
+    );
+    await expect(claimButton(page)).toHaveCount(0);
+    await expect(withdrawButtons(page)).toHaveCount(0);
+
+    await notice(page)
+      .getByRole('button', { name: 'Tải lại thông tin sở hữu' })
+      .click();
+    await expect(notice(page)).toHaveCount(0);
+    await expect(claimButton(page)).toBeVisible();
+    expect(api.ownershipHistoryQueries).toEqual(['', '', '']);
+    expect(api.ownershipWithdrawRequests).toHaveLength(1);
+  });
+
+  test('fits a phone screen, confirmation open', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    const api = await openVehicle(page, unverified, withPendingRegistration);
+    const button = recordOf(page, pendingRegistration.id).getByRole('button');
+    const box = await button.boundingBox();
+    expect(box && box.x + box.width).toBeLessThanOrEqual(360);
+    await button.click();
+
+    const overflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+    for (const name of ['Hủy', 'Thu hồi']) {
+      const control = dialog(page).getByRole('button', { name });
+      const controlBox = await control.boundingBox();
+      expect(controlBox && controlBox.x + controlBox.width).toBeLessThanOrEqual(
+        360,
+      );
+    }
+    await dialog(page).getByRole('button', { name: 'Thu hồi' }).click();
+    await expect(notice(page)).toContainText('Đã thu hồi yêu cầu.');
+    expect(api.ownershipWithdrawRequests).toHaveLength(1);
+  });
+});
+
+/** The fake API's withdrawal handler, called directly. */
+test.describe('fake API: ownership withdrawals', () => {
+  async function signedIn(
+    page: Page,
+    setup: (api: FakeApi) => void = () => undefined,
+  ) {
+    const api = await openVehicle(page, owned, setup);
+    const token = api.issuedTokens.at(-2) ?? '';
+    const withdraw = (
+      vehicleId: string,
+      ownershipId: string,
+      auth = `Bearer ${token}`,
+    ) =>
+      page.evaluate(
+        async ({ path, auth }) => {
+          const response = await fetch(path, {
+            method: 'POST',
+            headers: { Authorization: auth },
+          });
+          const text = await response.text();
+          const json = text ? JSON.parse(text) : null;
+          return {
+            status: response.status,
+            errorCode: json?.errorCode ?? null,
+            body: json,
+          };
+        },
+        {
+          path: `/api/vehicles/${vehicleId}/ownerships/${ownershipId}/withdraw`,
+          auth,
+        },
+      );
+    return { api, withdraw };
+  }
+
+  test('checks in WithdrawAsync’s order and cancels the record once, keeping it', async ({
+    page,
+  }) => {
+    const unrelated = '0193a8c0-0000-7000-8000-00000000beef';
+    const { api, withdraw } = await signedIn(page, withPendingRegistration);
+    const record = pendingRegistration.id;
+
+    expect((await withdraw('not-a-guid', record)).status).toBe(404);
+    expect((await withdraw(unverified.id, 'not-a-guid')).status).toBe(404);
+    expect(
+      (await withdraw(unverified.id, record, 'Bearer unknown')).status,
+    ).toBe(401);
+    expect(await withdraw(unrelated, record)).toMatchObject({
+      status: 404,
+      errorCode: 'Vehicle.NotFound',
+    });
+    expect(await withdraw(operated.id, record)).toMatchObject({
+      status: 403,
+      errorCode: 'Vehicle.Forbidden',
+    });
+    expect(await withdraw(unverified.id, unrelated)).toMatchObject({
+      status: 404,
+      errorCode: 'Ownership.NotFound',
+    });
+    // Another vehicle's record is not this vehicle's.
+    expect(await withdraw(owned.id, record)).toMatchObject({
+      status: 404,
+      errorCode: 'Ownership.NotFound',
+    });
+    expect(await withdraw(owned.id, verifiedOrg.id)).toMatchObject({
+      status: 422,
+      errorCode: 'Ownership.NotPending',
+    });
+
+    const withdrawn = await withdraw(unverified.id, record);
+    expect(withdrawn.status).toBe(200);
+    expect(withdrawn.body).toMatchObject({
+      id: record,
+      vehicleId: unverified.id,
+      claimType: 'REGISTRATION',
+      status: 'CANCELLED',
+      ownershipStartDate: '2026-03-01',
+    });
+    expect(await withdraw(unverified.id, record)).toMatchObject({
+      status: 422,
+      errorCode: 'Ownership.NotPending',
+    });
+    expect(api.vehicleOwnerships[unverified.id]).toHaveLength(1);
+    expect(api.vehicleDetails[unverified.id].ownershipStatus).toBe(
+      'NOT_VERIFIED',
+    );
+  });
+
+  test('withdraws a pending transfer; the vehicle stays VERIFIED', async ({
+    page,
+  }) => {
+    const { api, withdraw } = await signedIn(page, withPendingTransfer);
+    expect(await withdraw(owned.id, pendingTransfer.id)).toMatchObject({
+      status: 200,
+      body: { claimType: 'TRANSFER', status: 'CANCELLED' },
+    });
+    expect(api.vehicleDetails[owned.id].ownershipStatus).toBe('VERIFIED');
+  });
+
+  test('refuses a manager without OWNERSHIP.MANAGE, an inactive managing party and a decommissioned vehicle', async ({
+    page,
+  }) => {
+    const { api, withdraw } = await signedIn(page, withPendingRegistration);
+    const record = pendingRegistration.id;
+    api.vehiclePermissions[user.id] = {
+      [unverified.id]: ['VEHICLES.VEHICLE.READ', 'VEHICLES.VEHICLE.MANAGE'],
+    };
+    expect(await withdraw(unverified.id, record)).toMatchObject({
+      status: 403,
+      errorCode: 'Vehicle.Forbidden',
+    });
+    delete api.vehiclePermissions[user.id];
+
+    api.inactiveManagerVehicles.push(unverified.id);
+    expect(await withdraw(unverified.id, record)).toMatchObject({
+      status: 422,
+      errorCode: 'Vehicle.PartyNotActive',
+    });
+    api.inactiveManagerVehicles.length = 0;
+
+    api.vehicleDetails[unverified.id] = aVehicle({
+      ...unverified,
+      status: 'DECOMMISSIONED',
+      ownershipStatus: 'PENDING_VERIFICATION',
+    });
+    expect(await withdraw(unverified.id, record)).toMatchObject({
+      status: 422,
+      errorCode: 'Vehicle.Decommissioned',
+    });
+    expect(api.ownershipWithdrawRequests).toHaveLength(3);
+  });
+
+  test('lets any manager with OWNERSHIP.MANAGE withdraw, then accepts a new claim', async ({
+    page,
+  }) => {
+    const { api, withdraw } = await signedIn(page, (api) => {
+      withPendingRegistration(api);
+      // Filed by someone else of the managing party.
+      api.vehicleOwnerships[unverified.id] = [
+        {
+          ...pendingRegistration,
+          requestedByUserId: '0193a8c0-0000-7000-8000-0000000000a8',
+        },
+      ];
+    });
+    expect((await withdraw(unverified.id, pendingRegistration.id)).status).toBe(
+      200,
+    );
+    const claimed = await page.evaluate(
+      async ({ path, auth }) =>
+        (
+          await fetch(path, {
+            method: 'POST',
+            headers: {
+              Authorization: auth,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ ownershipStartDate: '2026-04-01' }),
+          })
+        ).status,
+      {
+        path: `/api/vehicles/${unverified.id}/ownerships`,
+        auth: `Bearer ${api.issuedTokens.at(-2) ?? ''}`,
+      },
+    );
+    expect(claimed).toBe(201);
+    expect(api.vehicleOwnerships[unverified.id].map((o) => o.status)).toEqual([
+      'CANCELLED',
+      'PENDING_VERIFICATION',
+    ]);
+  });
+});

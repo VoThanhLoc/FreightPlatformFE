@@ -152,6 +152,7 @@
     [vehicleId]="vehicle.id"
     [(historyPage)]="ownershipHistoryPage"
     [claimAllowed]="canClaimOwnership()"
+    [withdrawAllowed]="canWithdrawOwnership()"
     [claimNotice]="ownershipClaimNotice()"
     (claimSettled)="ownershipClaimSettled($event)"
     (claimBusy)="ownershipClaimBusyChanged($event)"

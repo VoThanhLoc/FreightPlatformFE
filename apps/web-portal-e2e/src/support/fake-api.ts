@@ -527,6 +527,19 @@ const bindsToString = (value: unknown) =>
  *   PENDING_VERIFICATION, the vehicle's ownership status reads
  *   PENDING_VERIFICATION, and it is answered 201. Bodies are kept in
  *   `ownershipClaimBodies`.
+ * - withdraws a pending ownership record
+ *   (`POST /api/vehicles/{id}/ownerships/{ownershipId}/withdraw`, no body)
+ *   like OwnershipHandler.WithdrawAsync and Vehicle.WithdrawOwnershipClaim: a
+ *   bare 404 for ids that are not GUIDs, 401, 404 `Vehicle.NotFound` without
+ *   a relation, 403 `Vehicle.Forbidden` unless the caller is the managing
+ *   party with VEHICLES.OWNERSHIP.MANAGE (any such user, not only the one who
+ *   filed it), 422 `Vehicle.PartyNotActive`, 404 `Ownership.NotFound` (no such
+ *   record on the vehicle), 422 `Vehicle.Decommissioned`, 422
+ *   `Ownership.NotPending`, in that order; only then an
+ *   `ownershipWithdrawFailures` entry. The record (REGISTRATION or TRANSFER)
+ *   becomes CANCELLED and stays in the history, the vehicle's ownership status
+ *   is computed again (VERIFIED, else NOT_VERIFIED), and the record is
+ *   answered 200. Paths are kept in `ownershipWithdrawRequests`.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -760,6 +773,18 @@ export class FakeApi {
     errorCode?: string;
     applied?: boolean;
   }[] = [];
+  /** Paths of every `POST …/ownerships/{ownershipId}/withdraw`, in order. */
+  readonly ownershipWithdrawRequests: string[] = [];
+  /**
+   * Failures for withdrawals that pass every check, in order. With
+   * `applied: true` the record is withdrawn first (the answer is lost after
+   * the server committed).
+   */
+  readonly ownershipWithdrawFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
   /** Plates already registered by someone the caller cannot see. */
   readonly takenPlates: string[] = [];
   /** How many times the master data was requested. */
@@ -858,6 +883,16 @@ export class FakeApi {
     }
     if (ownerships && !ownerships[2] && request.method() === 'POST') {
       return this.claimOwnership(route, decodeURIComponent(ownerships[1]));
+    }
+    const withdraw =
+      /^\/api\/vehicles\/([^/]+)\/ownerships\/([^/]+)\/withdraw$/.exec(path);
+    if (withdraw && request.method() === 'POST') {
+      this.ownershipWithdrawRequests.push(path);
+      return this.withdrawOwnership(
+        route,
+        decodeURIComponent(withdraw[1]),
+        decodeURIComponent(withdraw[2]),
+      );
     }
     const vehicleStatus = /^\/api\/vehicles\/([^/]+)\/status$/.exec(path);
     if (vehicleStatus && request.method() === 'POST') {
@@ -2040,6 +2075,79 @@ export class FakeApi {
       return problem(route, failure.status, failure.errorCode);
     }
     return route.fulfill({ status: 201, json: claim });
+  }
+
+  /** Like OwnershipHandler.WithdrawAsync (see the class comment). */
+  private withdrawOwnership(
+    route: Route,
+    vehicleId: string,
+    ownershipId: string,
+  ) {
+    // Route constraints `{vehicleId:guid}` and `{ownershipId:guid}`.
+    if (!GUID.test(vehicleId) || !GUID.test(ownershipId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(route.request().headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    // VehicleLoader.ForManagerChangeAsync(OWNERSHIP.MANAGE).
+    const access = this.vehicleAccessOf(owner, vehicleId);
+    if (!access) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const { summary, permissions } = access;
+    if (
+      summary.relation !== 'MANAGER' ||
+      !permissions.includes('VEHICLES.OWNERSHIP.MANAGE')
+    ) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    const id = summary.id.toLowerCase();
+    if (this.inactiveManagerVehicles.some((v) => v.toLowerCase() === id)) {
+      return problem(route, 422, 'Vehicle.PartyNotActive');
+    }
+    const records = this.ownershipsOf(summary.id);
+    const index = records.findIndex(
+      (o) => o.id.toLowerCase() === ownershipId.toLowerCase(),
+    );
+    if (index < 0) {
+      return problem(route, 404, 'Ownership.NotFound');
+    }
+    // Vehicle.WithdrawOwnershipClaim, in its order.
+    const vehicle = this.vehicleDetails[summary.id] ?? aVehicle(summary);
+    if (vehicle.status === 'DECOMMISSIONED') {
+      return problem(route, 422, 'Vehicle.Decommissioned');
+    }
+    if (records[index].status !== 'PENDING_VERIFICATION') {
+      return problem(route, 422, 'Ownership.NotPending');
+    }
+
+    const failure = this.ownershipWithdrawFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const now = new Date().toISOString();
+    const withdrawn: VehicleOwnership = {
+      ...records[index],
+      status: 'CANCELLED',
+      updatedAt: now,
+    };
+    records[index] = withdrawn;
+    // VehicleDto: VERIFIED, else PENDING_VERIFICATION, else NOT_VERIFIED.
+    this.vehicleDetails[summary.id] = {
+      ...vehicle,
+      ownershipStatus: records.some((o) => o.status === 'VERIFIED')
+        ? 'VERIFIED'
+        : records.some((o) => o.status === 'PENDING_VERIFICATION')
+          ? 'PENDING_VERIFICATION'
+          : 'NOT_VERIFIED',
+      updatedAt: now,
+    };
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: withdrawn });
   }
 
   /** Like OwnershipHandler.GetCurrentAsync (see the class comment). */

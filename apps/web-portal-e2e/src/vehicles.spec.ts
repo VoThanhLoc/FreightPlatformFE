@@ -354,8 +354,13 @@ test.describe('vehicle detail', () => {
     await expect(field(page, 'Loại rơ moóc')).toHaveText('Sơ mi rơ moóc');
     await expect(field(page, 'Màu sơn')).toHaveText('Chưa cập nhật');
     expect(api.vehicleDetailRequests).toEqual([truck.id]);
-    // Read-only, and no internal id on screen.
-    await expect(page.locator('section').getByRole('button')).toHaveCount(0);
+    // Its information is read-only (the ownership sections offer their own
+    // changes: vehicle-ownership.spec.ts), and no internal id on screen.
+    await expect(
+      page
+        .locator('section:not([data-section*="ownership"])')
+        .getByRole('button'),
+    ).toHaveCount(0);
     await expect(page.locator('main')).not.toContainText(truck.id);
   });
 
@@ -386,7 +391,9 @@ test.describe('vehicle detail', () => {
       await expect(page.getByRole('heading', { level: 1 })).toHaveText(plate);
       // Edit only with VEHICLES.VEHICLE.MANAGE on a vehicle in use; the only
       // buttons are the status changes its permissions allow
-      // (vehicle-status.spec.ts), nothing else.
+      // (vehicle-status.spec.ts) and, with VEHICLES.OWNERSHIP.MANAGE, the
+      // withdrawal of its pending registration claim
+      // (vehicle-ownership.spec.ts), nothing else.
       await expect(page.locator('main').getByRole('button')).toHaveText(
         statusActions,
       );
@@ -400,6 +407,7 @@ test.describe('vehicle detail', () => {
       await permissionsOf(truck.id, '51C12345', true, [
         'Ngừng hoạt động',
         'Thanh lý phương tiện',
+        'Thu hồi',
       ]),
     ).toEqual([
       'VEHICLES.VEHICLE.READ',

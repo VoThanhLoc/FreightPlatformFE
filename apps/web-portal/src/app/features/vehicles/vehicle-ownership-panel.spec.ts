@@ -48,6 +48,7 @@ const verified = aVehicleOwnership({
         [vehicleId]="vehicleId()"
         [(historyPage)]="page"
         [claimAllowed]="claimAllowed()"
+        [withdrawAllowed]="withdrawAllowed()"
         [claimNotice]="claimNotice()"
         (claimSettled)="settled.push($event)"
         (claimBusy)="busy.push($event)"
@@ -63,6 +64,7 @@ class Host {
   readonly page = signal(1);
   readonly shown = signal(true);
   readonly claimAllowed = signal(false);
+  readonly withdrawAllowed = signal(false);
   readonly claimNotice = signal<VehicleOwnershipClaimNotice | null>(null);
   readonly settled: VehicleOwnershipClaimOutcome[] = [];
   readonly busy: boolean[] = [];
@@ -78,6 +80,10 @@ const isHistory = (id: string) => (request: HttpRequest<unknown>) =>
   request.method === 'GET' && request.url === `/api/vehicles/${id}/ownerships`;
 const isClaim = (id: string) => (request: HttpRequest<unknown>) =>
   request.method === 'POST' && request.url === `/api/vehicles/${id}/ownerships`;
+const isWithdraw = (id: string) => (request: HttpRequest<unknown>) =>
+  request.method === 'POST' &&
+  /^\/api\/vehicles\/[^/]+\/ownerships\/[^/]+\/withdraw$/.test(request.url) &&
+  request.url.startsWith(`/api/vehicles/${id}/`);
 
 describe('VehicleOwnershipPanel', () => {
   let fixture: ComponentFixture<Host>;
@@ -925,7 +931,11 @@ describe('VehicleOwnershipPanel', () => {
     });
 
     describe('unknown outcome', () => {
-      const unknown = { kind: 'unknown', traceId: null } as const;
+      const unknown = {
+        kind: 'unknown',
+        operation: 'claim',
+        traceId: null,
+      } as const;
       const reconcileButton = () =>
         el().querySelector<HTMLButtonElement>('.claim-notice button.reconcile');
       const host = () => fixture.componentInstance;
@@ -1203,7 +1213,12 @@ describe('VehicleOwnershipPanel', () => {
           await settle();
 
           expect(settled()).toEqual([
-            { kind: 'rejected', message, traceId: 'trace-7' },
+            {
+              kind: 'rejected',
+              operation: 'claim',
+              message,
+              traceId: 'trace-7',
+            },
           ]);
           expect(form()).toBeNull();
         },
@@ -1258,6 +1273,7 @@ describe('VehicleOwnershipPanel', () => {
           expect(settled()).toEqual([
             {
               kind: 'unknown',
+              operation: 'claim',
               traceId: status === 0 ? null : 'trace-9',
             },
           ]);
@@ -1329,7 +1345,9 @@ describe('VehicleOwnershipPanel', () => {
         fixture.componentInstance.shown.set(false);
         await settle();
         expect(request.cancelled).toBe(true);
-        expect(settled()).toEqual([{ kind: 'unknown', traceId: null }]);
+        expect(settled()).toEqual([
+          { kind: 'unknown', operation: 'claim', traceId: null },
+        ]);
         expect(busy()).toEqual([true, false]);
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(claimRequests()).toHaveLength(0);
@@ -1374,6 +1392,539 @@ describe('VehicleOwnershipPanel', () => {
         (await currentRequest()).flush(verified);
         (await historyRequest()).flush(aPage([verified], 1, 20));
         await settle();
+      });
+    });
+  });
+
+  describe('withdrawing a pending record', () => {
+    const pendingClaim = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b5',
+      claimType: 'REGISTRATION',
+      status: 'PENDING_VERIFICATION',
+      ownershipStartDate: '2026-03-01',
+    });
+    const pendingTransfer = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b7',
+      claimType: 'TRANSFER',
+      ownerType: 'ORGANIZATION',
+      ownerUserId: null,
+      ownerOrganizationId: ORG,
+      status: 'PENDING_VERIFICATION',
+      ownershipStartDate: '2026-05-01',
+    });
+    const rejectedClaim = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b4',
+      status: 'REJECTED',
+      ownershipStartDate: '2026-02-01',
+      rejectionReason: 'Thiếu giấy tờ.',
+    });
+    const cancelledClaim = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b3',
+      status: 'CANCELLED',
+      ownershipStartDate: '2026-01-01',
+    });
+    const ended = aVehicleOwnership({
+      id: '0193a8c0-0000-7000-8000-0000000000b8',
+      status: 'ENDED',
+      ownershipStartDate: '2025-01-01',
+      ownershipEndDate: '2025-12-31',
+    });
+    const withdrawnClaim = { ...pendingClaim, status: 'CANCELLED' as const };
+
+    const settled = () => fixture.componentInstance.settled;
+    const busy = () => fixture.componentInstance.busy;
+    const withdrawButtons = () =>
+      Array.from(
+        historyCard()?.querySelectorAll<HTMLButtonElement>('button.withdraw') ??
+          [],
+      );
+    const withdrawButtonOf = (id: string) =>
+      historyCard()?.querySelector<HTMLButtonElement>(
+        `.record[data-ownership-id="${id}"] button.withdraw`,
+      ) ?? null;
+    const dialog = () =>
+      document.querySelector<HTMLElement>('fp-ui-confirm-dialog .p-dialog');
+    const dialogButton = (selector: '.confirm' | '.cancel') =>
+      dialog()?.querySelector<HTMLButtonElement>(`button${selector}`) ?? null;
+    const dialogError = () =>
+      squash(dialog()?.querySelector('.withdraw-error')?.textContent) || null;
+    const withdrawRequests = () => backend.match(isWithdraw(ID));
+    const withdrawUrl = (ownership: VehicleOwnership) =>
+      `/api/vehicles/${ID}/ownerships/${ownership.id}/withdraw`;
+
+    /** Opens the panel with withdrawal allowed and both reads answered. */
+    async function openWithdrawable(
+      history: readonly VehicleOwnership[] = [pendingClaim, cancelledClaim],
+      current: VehicleOwnership | null = null,
+    ) {
+      await signInForTest(aUser({ id: OWNER }));
+      fixture = TestBed.createComponent(Host);
+      fixture.componentInstance.withdrawAllowed.set(true);
+      await settle();
+      const currentReq = await currentRequest();
+      if (current) {
+        currentReq.flush(current);
+      } else {
+        reject(currentReq, 404, {
+          status: 404,
+          errorCode: 'Ownership.NoVerifiedOwner',
+        });
+      }
+      (await historyRequest()).flush(aPage(history, 1, 20));
+      await settle();
+    }
+
+    /** Asks to withdraw the record and confirms it; returns the POST. */
+    async function withdraw(ownership: VehicleOwnership = pendingClaim) {
+      withdrawButtonOf(ownership.id)?.click();
+      await settle();
+      dialogButton('.confirm')?.click();
+      await settle();
+      return pending(isWithdraw(ID), 'The withdrawal');
+    }
+
+    describe('when it is offered', () => {
+      it('offers it on a pending REGISTRATION claim, named for the record', async () => {
+        await openWithdrawable();
+        expect(withdrawButtons()).toHaveLength(1);
+        const button = withdrawButtonOf(pendingClaim.id);
+        expect(squash(button?.textContent)).toBe('Thu hồi');
+        expect(button?.getAttribute('aria-label')).toBe(
+          'Thu hồi yêu cầu đăng ký xe từ ngày 1 thg 3, 2026',
+        );
+      });
+
+      it('offers it on a pending TRANSFER, the verified owner staying as it is', async () => {
+        await openWithdrawable([pendingTransfer, verified], verified);
+        expect(withdrawButtons()).toHaveLength(1);
+        expect(
+          withdrawButtonOf(pendingTransfer.id)?.getAttribute('aria-label'),
+        ).toBe('Thu hồi yêu cầu chuyển nhượng từ ngày 1 thg 5, 2026');
+        expect(fieldsOf(currentCard())['Mã người dùng']).toBe(OWNER);
+      });
+
+      it('offers nothing when the vehicle answer does not allow it', async () => {
+        await openWith(null, [pendingClaim]);
+        expect(records()).toHaveLength(1);
+        expect(withdrawButtons()).toHaveLength(0);
+      });
+
+      it('offers nothing on records that are not pending', async () => {
+        await openWithdrawable(
+          [verified, rejectedClaim, cancelledClaim, ended],
+          verified,
+        );
+        expect(records()).toHaveLength(4);
+        expect(withdrawButtons()).toHaveLength(0);
+      });
+
+      it('stops offering it as soon as the vehicle answer no longer allows it', async () => {
+        await openWithdrawable();
+        fixture.componentInstance.withdrawAllowed.set(false);
+        await settle();
+        expect(withdrawButtons()).toHaveLength(0);
+      });
+
+      it('offers nothing while an ownership change’s outcome is unknown', async () => {
+        await openWithdrawable();
+        fixture.componentInstance.claimNotice.set({
+          kind: 'unknown',
+          operation: 'withdraw',
+          traceId: null,
+        });
+        await settle();
+        expect(withdrawButtons()).toHaveLength(0);
+      });
+
+      it('offers nothing while another history page loads', async () => {
+        await openWithdrawable();
+        fixture.componentInstance.page.set(2);
+        await settle();
+        expect(records()).toHaveLength(2); // The page before stays shown.
+        expect(withdrawButtons()).toHaveLength(0);
+        (await historyRequest()).flush(aPage([], 2, 20));
+        await settle();
+      });
+    });
+
+    describe('confirmation', () => {
+      it('asks first, naming the record by type, date and id (no names)', async () => {
+        await openWithdrawable();
+        withdrawButtonOf(pendingClaim.id)?.click();
+        await settle();
+
+        expect(
+          squash(dialog()?.querySelector('.p-dialog-title')?.textContent),
+        ).toBe('Thu hồi yêu cầu sở hữu?');
+        expect(squash(dialog()?.textContent)).toContain(
+          `Yêu cầu đăng ký xe từ ngày 1 thg 3, 2026 (mã ${pendingClaim.id}) sẽ chuyển sang trạng thái Đã hủy và vẫn được giữ trong lịch sử sở hữu.`,
+        );
+        expect(withdrawRequests()).toHaveLength(0);
+        dialogButton('.cancel')?.click();
+        await settle();
+      });
+
+      it('sends nothing on Hủy', async () => {
+        await openWithdrawable();
+        withdrawButtonOf(pendingClaim.id)?.click();
+        await settle();
+        dialogButton('.cancel')?.click();
+        await settle();
+
+        expect(dialog()).toBeNull();
+        expect(withdrawRequests()).toHaveLength(0);
+        expect(settled()).toEqual([]);
+        expect(busy()).toEqual([]);
+        expect(withdrawButtons()).toHaveLength(1);
+      });
+
+      it('sends nothing when the permission went away before confirming', async () => {
+        await openWithdrawable();
+        withdrawButtonOf(pendingClaim.id)?.click();
+        await settle();
+        fixture.componentInstance.withdrawAllowed.set(false);
+        await settle();
+        dialogButton('.confirm')?.click();
+        await settle();
+
+        expect(dialog()).toBeNull();
+        expect(withdrawRequests()).toHaveLength(0);
+        expect(settled()).toEqual([]);
+      });
+    });
+
+    describe('sending', () => {
+      it('posts no body to the record’s withdraw URL, once, and reports the record returned', async () => {
+        await openWithdrawable();
+        const request = await withdraw();
+        expect(request.request.url).toBe(withdrawUrl(pendingClaim));
+        expect(request.request.body).toBeNull();
+
+        request.flush(withdrawnClaim);
+        await settle();
+        expect(settled()).toEqual([
+          { kind: 'withdrawn', ownership: withdrawnClaim },
+        ]);
+        expect(busy()).toEqual([true, false]);
+        expect(dialog()).toBeNull();
+        expect(withdrawRequests()).toHaveLength(0);
+      });
+
+      it('withdraws a pending TRANSFER the same way', async () => {
+        await openWithdrawable([pendingTransfer, verified], verified);
+        const request = await withdraw(pendingTransfer);
+        expect(request.request.url).toBe(withdrawUrl(pendingTransfer));
+        const withdrawnTransfer = {
+          ...pendingTransfer,
+          status: 'CANCELLED' as const,
+        };
+        request.flush(withdrawnTransfer);
+        await settle();
+        expect(settled()).toEqual([
+          { kind: 'withdrawn', ownership: withdrawnTransfer },
+        ]);
+      });
+
+      it('never sends twice on a double click, and shows it loading', async () => {
+        await openWithdrawable();
+        const request = await withdraw();
+        dialogButton('.confirm')?.click();
+        dialogButton('.confirm')?.click();
+        await settle();
+
+        expect(withdrawRequests()).toHaveLength(0);
+        expect(dialogButton('.confirm')?.disabled).toBe(true);
+        expect(dialogButton('.cancel')?.disabled).toBe(true);
+        const recordButton = withdrawButtonOf(pendingClaim.id);
+        expect(recordButton?.disabled).toBe(true);
+        expect(
+          recordButton?.querySelector('.p-button-loading-icon, .pi-spin'),
+        ).not.toBeNull();
+        // Escape cannot close it while sending.
+        dialog()?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        await settle();
+        expect(dialog()).not.toBeNull();
+        request.flush(withdrawnClaim);
+        await settle();
+      });
+
+      it('offers no claim while a withdrawal is being confirmed or sent', async () => {
+        await openWithdrawable();
+        fixture.componentInstance.claimAllowed.set(true);
+        const request = await withdraw();
+        expect(el().querySelector('button.claim-open')).toBeNull();
+        request.flush(withdrawnClaim);
+        await settle();
+      });
+
+      it('keeps the record as the history shows it until the page reloads', async () => {
+        await openWithdrawable();
+        (await withdraw()).flush(withdrawnClaim);
+        await settle();
+        // Never marked CANCELLED here: only the history the API returns does.
+        expect(records()[0]?.getAttribute('data-status')).toBe(
+          'PENDING_VERIFICATION',
+        );
+      });
+
+      it('shows the withdrawn notice the page keeps', async () => {
+        await openWithdrawable([withdrawnClaim]);
+        fixture.componentInstance.claimNotice.set({
+          kind: 'withdrawn',
+          ownership: withdrawnClaim,
+        });
+        await settle();
+        expect(
+          squash(currentCard()?.querySelector('.claim-notice')?.textContent),
+        ).toBe(
+          'Đã thu hồi yêu cầu. Bản ghi được chuyển sang trạng thái Đã hủy và vẫn được giữ trong lịch sử sở hữu.',
+        );
+        // The record stays in the history, cancelled.
+        expect(records()).toHaveLength(1);
+        expect(records()[0]?.getAttribute('data-status')).toBe('CANCELLED');
+        expect(squash(records()[0]?.textContent)).toContain('Đã hủy');
+      });
+    });
+
+    describe('failures', () => {
+      it.each([
+        [
+          403,
+          'Vehicle.Forbidden',
+          'Bạn không có quyền thu hồi yêu cầu sở hữu của phương tiện này. Yêu cầu chưa được thu hồi.',
+        ],
+        [
+          404,
+          'Ownership.NotFound',
+          'Không tìm thấy bản ghi sở hữu này. Thông tin sở hữu đã được tải lại.',
+        ],
+        [
+          409,
+          'Vehicle.ConcurrentModification',
+          'Phương tiện vừa được thay đổi bởi một thao tác khác. Thông tin đã được tải lại; vui lòng kiểm tra trước khi thử lại.',
+        ],
+        [
+          422,
+          'Ownership.NotPending',
+          'Yêu cầu này không còn chờ xác minh nên không thể thu hồi. Thông tin sở hữu đã được tải lại.',
+        ],
+        [
+          422,
+          'Vehicle.PartyNotActive',
+          'Bên quản lý phương tiện hiện không hoạt động nên không thể thu hồi yêu cầu sở hữu.',
+        ],
+        [
+          422,
+          'Vehicle.Decommissioned',
+          'Phương tiện đã được thanh lý nên không thể thu hồi yêu cầu sở hữu.',
+        ],
+        [400, '(no code)', 'Dữ liệu chưa hợp lệ. Vui lòng kiểm tra lại.'],
+      ])(
+        'reports %i %s as refused, with its message, and sends nothing more',
+        async (status, errorCode, message) => {
+          await openWithdrawable();
+          reject(await withdraw(), status, {
+            status,
+            errorCode: errorCode.includes('.') ? errorCode : undefined,
+            traceId: 'trace-7',
+          });
+          await settle();
+
+          expect(settled()).toEqual([
+            {
+              kind: 'rejected',
+              operation: 'withdraw',
+              message,
+              traceId: 'trace-7',
+            },
+          ]);
+          expect(dialog()).toBeNull();
+          expect(busy()).toEqual([true, false]);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(withdrawRequests()).toHaveLength(0);
+        },
+      );
+
+      it('reports 404 Vehicle.NotFound as the vehicle being gone', async () => {
+        await openWithdrawable();
+        reject(await withdraw(), 404, {
+          status: 404,
+          errorCode: 'Vehicle.NotFound',
+        });
+        await settle();
+        expect(settled()).toEqual([{ kind: 'not-found' }]);
+        expect(dialog()).toBeNull();
+      });
+
+      it.each([
+        [0, 'a network failure'],
+        [500, 'a 500'],
+        [503, 'a 503'],
+        [418, 'an answer it does not know'],
+      ])(
+        'reports %i (%s) as unknown and never sends it again',
+        async (status) => {
+          await openWithdrawable();
+          const request = await withdraw();
+          if (status === 0) {
+            request.error(new ProgressEvent('error'));
+          } else {
+            reject(request, status);
+          }
+          await settle();
+
+          expect(settled()).toEqual([
+            {
+              kind: 'unknown',
+              operation: 'withdraw',
+              traceId: status === 0 ? null : 'trace-9',
+            },
+          ]);
+          expect(dialog()).toBeNull();
+          expect(busy()).toEqual([true, false]);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(withdrawRequests()).toHaveLength(0);
+        },
+      );
+
+      it('keeps the dialog on 429, and sends again only when confirmed again', async () => {
+        await openWithdrawable();
+        reject(await withdraw(), 429, { status: 429, traceId: 'trace-4' });
+        await settle();
+
+        expect(dialogError()).toBe(
+          'Bạn thao tác quá nhiều lần. Vui lòng thử lại sau ít phút.',
+        );
+        expect(settled()).toEqual([]);
+        expect(busy()).toEqual([true, false]);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(withdrawRequests()).toHaveLength(0);
+
+        dialogButton('.confirm')?.click();
+        await settle();
+        (await pending(isWithdraw(ID), 'The withdrawal again')).flush(
+          withdrawnClaim,
+        );
+        await settle();
+        expect(settled()).toEqual([
+          { kind: 'withdrawn', ownership: withdrawnClaim },
+        ]);
+      });
+
+      it('a 401: the session is renewed and the withdrawal sent once more (the API never took it)', async () => {
+        await openWithdrawable();
+        reject(await withdraw(), 401);
+        await respondTo(
+          '/api/auth/refresh-token',
+          someTokens(aUser({ id: OWNER })),
+        );
+
+        const renewed = await pending(isWithdraw(ID), 'The renewed withdrawal');
+        expect(renewed.request.body).toBeNull();
+        renewed.flush(withdrawnClaim);
+        await settle();
+        expect(settled()).toEqual([
+          { kind: 'withdrawn', ownership: withdrawnClaim },
+        ]);
+        expect(withdrawRequests()).toHaveLength(0);
+      });
+
+      it('a session that cannot be renewed before sending: kept, may be confirmed again', async () => {
+        await openWithdrawable();
+        reject(await withdraw(), 401);
+        await respondTo(
+          '/api/auth/refresh-token',
+          { status: 503 },
+          { status: 503, statusText: 'Service Unavailable' },
+        );
+        await settle();
+
+        expect(dialogError()).toBe(
+          'Hệ thống đang gặp sự cố. Vui lòng thử lại sau.',
+        );
+        expect(dialogButton('.confirm')?.disabled).toBe(false);
+        expect(settled()).toEqual([]);
+        expect(withdrawRequests()).toHaveLength(0);
+        dialogButton('.cancel')?.click();
+        await settle();
+      });
+    });
+
+    describe('lifecycle', () => {
+      it('drops the withdrawal of the previous vehicle, reporting no outcome', async () => {
+        await openWithdrawable();
+        const request = await withdraw();
+
+        fixture.componentInstance.vehicleId.set(OTHER_ID);
+        await settle();
+        expect(request.cancelled).toBe(true);
+        expect(dialog()).toBeNull();
+        expect(busy()).toEqual([true, false]);
+        expect(settled()).toEqual([]);
+        (await currentRequest(OTHER_ID)).flush(verified);
+        (await historyRequest(OTHER_ID)).flush(aPage([pendingClaim], 1, 20));
+        await settle();
+        // The other vehicle's history: still offered only from its own answers.
+        expect(withdrawButtons()).toHaveLength(1);
+      });
+
+      it('drops the withdrawal when another user signs in, reporting no outcome', async () => {
+        await openWithdrawable();
+        const request = await withdraw();
+
+        await signInForTest(
+          aUser({ id: '0193a8c0-0000-7000-8000-0000000000a7' }),
+        );
+        await settle();
+        expect(request.cancelled).toBe(true);
+        expect(dialog()).toBeNull();
+        expect(busy()).toEqual([true, false]);
+        expect(settled()).toEqual([]);
+        (await currentRequest()).flush(verified);
+        (await historyRequest()).flush(aPage([verified], 1, 20));
+        await settle();
+      });
+
+      it('closes a confirmation of the previous vehicle without sending it', async () => {
+        await openWithdrawable();
+        withdrawButtonOf(pendingClaim.id)?.click();
+        await settle();
+        fixture.componentInstance.vehicleId.set(OTHER_ID);
+        await settle();
+        expect(dialog()).toBeNull();
+        dialogButton('.confirm')?.click();
+        (await currentRequest(OTHER_ID)).flush(verified);
+        (await historyRequest(OTHER_ID)).flush(aPage([verified], 1, 20));
+        await settle();
+        expect(backend.match(isWithdraw(ID))).toHaveLength(0);
+        expect(backend.match(isWithdraw(OTHER_ID))).toHaveLength(0);
+      });
+
+      it('reports the outcome as unknown when removed while sending (cancelling does not undo it)', async () => {
+        await openWithdrawable();
+        const request = await withdraw();
+
+        fixture.componentInstance.shown.set(false);
+        await settle();
+        expect(request.cancelled).toBe(true);
+        expect(settled()).toEqual([
+          { kind: 'unknown', operation: 'withdraw', traceId: null },
+        ]);
+        expect(busy()).toEqual([true, false]);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(withdrawRequests()).toHaveLength(0);
+      });
+
+      it('reports nothing when removed while only confirming', async () => {
+        await openWithdrawable();
+        withdrawButtonOf(pendingClaim.id)?.click();
+        await settle();
+        fixture.componentInstance.shown.set(false);
+        await settle();
+        expect(settled()).toEqual([]);
+        expect(busy()).toEqual([]);
       });
     });
   });
