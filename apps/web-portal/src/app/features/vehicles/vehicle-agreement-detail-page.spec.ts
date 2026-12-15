@@ -303,17 +303,21 @@ describe('VehicleAgreementDetailPage', () => {
 
   describe('canTerminate', () => {
     it.each([
-      [true, 'Bạn được phép chấm dứt hợp đồng này.'],
-      [false, 'Bạn không thể chấm dứt hợp đồng này.'],
+      [true, 'Bạn được phép chấm dứt hợp đồng này.', ['Chấm dứt hợp đồng']],
+      [false, 'Bạn không thể chấm dứt hợp đồng này.', []],
     ])(
-      'shows canTerminate=%s as the API computed it, offering no action',
-      async (canTerminate, message) => {
+      'shows canTerminate=%s as the API computed it, offering termination only then',
+      async (canTerminate, message, buttons) => {
         await openWith(aVehicleAgreement({ ...active, canTerminate }));
         const shown = el().querySelector<HTMLElement>('.termination');
         expect(squash(shown?.textContent)).toBe(message);
         expect(shown?.dataset['canTerminate']).toBe(String(canTerminate));
-        // Read-only: no terminate (or any other) button.
-        expect(el().querySelectorAll('button')).toHaveLength(0);
+        // No other action (the vehicle answer is not given here).
+        expect(
+          Array.from(el().querySelectorAll('button')).map((b) =>
+            squash(b.textContent),
+          ),
+        ).toEqual(buttons);
       },
     );
 

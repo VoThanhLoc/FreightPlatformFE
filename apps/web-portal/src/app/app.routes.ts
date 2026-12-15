@@ -33,6 +33,11 @@ export const appRoutes: Routes = [
         loadChildren: () => import('./features/vehicles/vehicles.routes'),
       },
       {
+        path: 'vehicle-agreements',
+        loadChildren: () =>
+          import('./features/vehicles/my-vehicle-agreements.routes'),
+      },
+      {
         path: 'drivers',
         loadChildren: () => import('./features/drivers/drivers.routes'),
       },

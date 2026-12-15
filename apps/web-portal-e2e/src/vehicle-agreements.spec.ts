@@ -454,10 +454,10 @@ test.describe('vehicle operating agreements', () => {
     await expect(page.locator('.termination')).toHaveText(
       'Bạn được phép chấm dứt hợp đồng này.',
     );
-    // Read-only: the terminate action comes in a later step.
-    await expect(page.getByRole('button', { name: /chấm dứt/i })).toHaveCount(
-      0,
-    );
+    // Offered because the answer says canTerminate (nothing is sent here).
+    await expect(
+      page.getByRole('button', { name: 'Chấm dứt hợp đồng' }),
+    ).toBeVisible();
     await expect(
       page.locator('fp-ui-breadcrumb [aria-current="page"]'),
     ).toHaveText('Cho thuê xe');
@@ -574,6 +574,213 @@ test.describe('vehicle operating agreements', () => {
       .getByRole('link')
       .click();
     await expect(heading(page)).toHaveText('Hợp đồng cho thuê xe');
+    expect(await overflow()).toBe(false);
+  });
+});
+
+test.describe('vehicle operating agreement termination', () => {
+  const terminateButton = (page: Page) =>
+    page.getByRole('button', { name: 'Chấm dứt hợp đồng', exact: true });
+  const dialog = (page: Page) => page.getByRole('alertdialog');
+  const reason = (page: Page) =>
+    dialog(page).getByLabel('Lý do chấm dứt (không bắt buộc)');
+  const notice = (page: Page) => page.locator('[data-notice]');
+  const statusTag = (page: Page) => page.locator('fp-ui-status-tag').first();
+
+  test('terminates an active agreement with a reason, after confirming; the list shows it', async ({
+    page,
+  }) => {
+    const api = await setUp(
+      page,
+      `/vehicles/${owned.id}/agreements/${lease.id}`,
+    );
+    await expect(heading(page)).toHaveText('Hợp đồng cho thuê xe');
+
+    // Cancelling sends nothing.
+    await terminateButton(page).click();
+    await expect(dialog(page)).toContainText('Chấm dứt hợp đồng khai thác?');
+    await expect(dialog(page)).toContainText(
+      'Hợp đồng cho thuê xe (đang hiệu lực, từ',
+    );
+    await dialog(page).getByRole('button', { name: 'Hủy' }).click();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(api.agreementTerminateRequests).toEqual([]);
+
+    await terminateButton(page).click();
+    // The limit is the API's: no more than 500 characters can be typed.
+    await reason(page).fill('x'.repeat(600));
+    await expect(reason(page)).toHaveValue('x'.repeat(500));
+    await reason(page).fill('  Hết nhu cầu khai thác  ');
+    await dialog(page)
+      .getByRole('button', { name: 'Chấm dứt hợp đồng' })
+      .click();
+
+    await expect(notice(page)).toHaveText('Đã chấm dứt hợp đồng.');
+    await expect(statusTag(page)).toHaveText('Đã chấm dứt');
+    await expect(
+      fieldOf(section(page, 'termination'), 'Lý do chấm dứt'),
+    ).toHaveText('Hết nhu cầu khai thác');
+    await expect(terminateButton(page)).toHaveCount(0);
+    await expect(page.locator('.termination')).toHaveText(
+      'Bạn không thể chấm dứt hợp đồng này.',
+    );
+    expect(api.agreementTerminateRequests).toEqual([
+      `/api/vehicles/${owned.id}/operating-agreements/${lease.id}/terminate`,
+    ]);
+    expect(
+      api.agreementTerminateBodies.map((b) => JSON.parse(String(b))),
+    ).toEqual([{ reason: 'Hết nhu cầu khai thác' }]);
+
+    await page
+      .getByRole('link', { name: 'Về hợp đồng của phương tiện' })
+      .click();
+    await expect(
+      panel(page).locator(`[data-agreement-id="${lease.id}"]`),
+    ).toContainText('Đã chấm dứt');
+  });
+
+  test('terminates a draft without a reason: the body is {}', async ({
+    page,
+  }) => {
+    const api = await setUp(
+      page,
+      `/vehicles/${owned.id}/agreements/${ownerOperated.id}`,
+    );
+    await terminateButton(page).click();
+    await dialog(page)
+      .getByRole('button', { name: 'Chấm dứt hợp đồng' })
+      .click();
+    await expect(statusTag(page)).toHaveText('Đã chấm dứt');
+    // A draft that is ended can no longer be submitted either.
+    await expect(
+      page.getByRole('button', { name: 'Gửi xác minh' }),
+    ).toHaveCount(0);
+    expect(api.agreementTerminateBodies).toEqual(['{}']);
+  });
+
+  test('is not offered when the API says the caller may not end it', async ({
+    page,
+  }) => {
+    await setUp(page, `/vehicles/${owned.id}/agreements/${expired.id}`);
+    await expect(heading(page)).toHaveText('Hợp đồng cho thuê xe');
+    await expect(page.locator('.termination')).toHaveText(
+      'Bạn không thể chấm dứt hợp đồng này.',
+    );
+    await expect(terminateButton(page)).toHaveCount(0);
+
+    await page.goto(`/vehicles/${owned.id}/agreements/${rejected.id}`);
+    await expect(heading(page)).toHaveText('Hợp đồng dịch vụ vận tải');
+    await expect(terminateButton(page)).toHaveCount(0);
+  });
+
+  test('an operator party terminates its own agreement on a vehicle it does not manage', async ({
+    page,
+  }) => {
+    const api = await setUp(
+      page,
+      `/vehicles/${operated.id}/agreements/${operatorsOwn.id}`,
+      (fake) => {
+        fake.agreementTerminators[user.id] = [operatorsOwn.id];
+      },
+    );
+    await terminateButton(page).click();
+    await dialog(page)
+      .getByRole('button', { name: 'Chấm dứt hợp đồng' })
+      .click();
+    await expect(statusTag(page)).toHaveText('Đã chấm dứt');
+    expect(api.agreementTerminateRequests).toHaveLength(1);
+  });
+
+  test('a refusal is explained, nothing is resent, and the agreement is read again', async ({
+    page,
+  }) => {
+    // The answer still says canTerminate, but the managing party has become
+    // inactive since: the API refuses.
+    const api = await setUp(
+      page,
+      `/vehicles/${owned.id}/agreements/${lease.id}`,
+      (fake) => fake.inactiveManagerVehicles.push(owned.id),
+    );
+    await terminateButton(page).click();
+    await dialog(page)
+      .getByRole('button', { name: 'Chấm dứt hợp đồng' })
+      .click();
+    await expect(notice(page)).toHaveAttribute('data-notice', 'refused');
+    await expect(notice(page)).toContainText(
+      'Bên mà bạn đại diện hiện không hoạt động nên chưa thể chấm dứt hợp đồng.',
+    );
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(statusTag(page)).toHaveText('Đang hiệu lực');
+    await expect.poll(() => api.agreementDetailRequests.length).toBe(2);
+    expect(api.agreementTerminateRequests).toHaveLength(1);
+  });
+
+  test('an answer lost after the API ended it: read again, shown as ended, never resent', async ({
+    page,
+  }) => {
+    const api = await setUp(
+      page,
+      `/vehicles/${owned.id}/agreements/${lease.id}`,
+      (fake) =>
+        fake.agreementTerminateFailures.push({ status: 503, applied: true }),
+    );
+    await terminateButton(page).click();
+    await dialog(page)
+      .getByRole('button', { name: 'Chấm dứt hợp đồng' })
+      .click();
+    await expect(notice(page)).toHaveAttribute('data-notice', 'terminated');
+    await expect(notice(page)).toContainText('đã đọc lại hợp đồng');
+    await expect(statusTag(page)).toHaveText('Đã chấm dứt');
+    await expect(terminateButton(page)).toHaveCount(0);
+    expect(api.agreementTerminateRequests).toHaveLength(1);
+    expect(api.agreementDetailRequests).toHaveLength(2);
+  });
+
+  test('a 503 that changed nothing: read again, still active, offered again only to the user', async ({
+    page,
+  }) => {
+    const api = await setUp(
+      page,
+      `/vehicles/${owned.id}/agreements/${lease.id}`,
+      (fake) => fake.agreementTerminateFailures.push({ status: 503 }),
+    );
+    await terminateButton(page).click();
+    await dialog(page)
+      .getByRole('button', { name: 'Chấm dứt hợp đồng' })
+      .click();
+    await expect(notice(page)).toHaveAttribute('data-notice', 'not-terminated');
+    await expect(statusTag(page)).toHaveText('Đang hiệu lực');
+    expect(api.agreementTerminateRequests).toHaveLength(1);
+
+    // Only the user's own new confirmation sends it again.
+    await terminateButton(page).click();
+    await dialog(page)
+      .getByRole('button', { name: 'Chấm dứt hợp đồng' })
+      .click();
+    await expect(statusTag(page)).toHaveText('Đã chấm dứt');
+    expect(api.agreementTerminateRequests).toHaveLength(2);
+  });
+
+  test('fits a phone screen, dialog included', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await setUp(page, `/vehicles/${owned.id}/agreements/${lease.id}`);
+    await expect(heading(page)).toHaveText('Hợp đồng cho thuê xe');
+    const overflow = () =>
+      page.evaluate(
+        () =>
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      );
+    await expect(terminateButton(page)).toBeVisible();
+    expect(await overflow()).toBe(false);
+
+    await terminateButton(page).click();
+    await expect(reason(page)).toBeVisible();
+    await expect(
+      dialog(page).getByRole('button', { name: 'Chấm dứt hợp đồng' }),
+    ).toBeInViewport();
+    const box = await dialog(page).boundingBox();
+    expect(box && box.x >= 0 && box.x + box.width <= 375).toBe(true);
     expect(await overflow()).toBe(false);
   });
 });

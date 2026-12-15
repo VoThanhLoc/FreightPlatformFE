@@ -16,6 +16,11 @@ export const PORTAL_NAVIGATION: readonly NavSection[] = [
         icon: 'pi pi-building',
       },
       { label: 'Vehicles', route: '/vehicles', icon: 'pi pi-truck' },
+      {
+        label: 'My Agreements',
+        route: '/vehicle-agreements',
+        icon: 'pi pi-file',
+      },
       { label: 'Drivers', route: '/drivers', icon: 'pi pi-id-card' },
     ],
   },

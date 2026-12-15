@@ -1,0 +1,185 @@
+<fp-ui-page-container
+  [heading]="heading"
+  description="Hợp đồng khai thác phương tiện mà bạn hoặc tổ chức của bạn là chủ xe hay bên vận hành, trên mọi phương tiện."
+>
+  <div class="filters">
+    <label class="filter" for="fpp-my-agreement-role">
+      <span>Vai trò</span>
+      <select
+        id="fpp-my-agreement-role"
+        class="p-inputtext"
+        (change)="changeFilter('role', $event)"
+      >
+        <option value="" [selected]="!query().role">Tất cả</option>
+        @for (option of roleOptions; track option.value) {
+        <option
+          [value]="option.value"
+          [selected]="option.value === query().role"
+        >
+          {{ option.label }}
+        </option>
+        }
+      </select>
+    </label>
+    <label class="filter" for="fpp-my-agreement-status">
+      <span>Trạng thái</span>
+      <select
+        id="fpp-my-agreement-status"
+        class="p-inputtext"
+        (change)="changeFilter('status', $event)"
+      >
+        <option value="" [selected]="!query().status">Tất cả</option>
+        @for (option of statusOptions; track option.value) {
+        <option
+          [value]="option.value"
+          [selected]="option.value === query().status"
+        >
+          {{ option.label }}
+        </option>
+        }
+      </select>
+    </label>
+  </div>
+  <div class="toolbar">
+    @if (result(); as result) { @if (result.totalCount > 0) {
+    <p class="summary" aria-live="polite">{{ result.totalCount }} hợp đồng</p>
+    } } @if (filtered()) {
+    <button pButton type="button" [text]="true" (click)="clearFilters()">
+      <i class="pi pi-filter-slash" pButtonIcon aria-hidden="true"></i>
+      <span pButtonLabel>Xóa bộ lọc</span>
+    </button>
+    }
+  </div>
+
+  @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="Không tải được danh sách hợp đồng"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Thử lại' : null"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ traceId }}</code></p>
+    } @if (failure.kind === 'validation' && filtered()) {
+    <button pButton type="button" [outlined]="true" (click)="clearFilters()">
+      <span pButtonLabel>Xóa bộ lọc</span>
+    </button>
+    }
+  </fp-ui-error-state>
+  } @else if (result(); as result) {
+  <div class="results" [attr.aria-busy]="busy() ? 'true' : null">
+    @if (pastLastPage()) {
+    <fp-ui-empty-state
+      icon="pi pi-search"
+      heading="Trang này không có hợp đồng nào"
+      message="Danh sách có thể đã thay đổi."
+    >
+      <button pButton type="button" [outlined]="true" (click)="goToPage(1)">
+        <span pButtonLabel>Về trang đầu</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else if (rows().length === 0) { @if (filtered()) {
+    <fp-ui-empty-state
+      icon="pi pi-filter-slash"
+      heading="Không có hợp đồng phù hợp"
+      message="Không có hợp đồng nào khớp với bộ lọc đã chọn."
+    >
+      <button pButton type="button" [outlined]="true" (click)="clearFilters()">
+        <span pButtonLabel>Xóa bộ lọc</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else {
+    <fp-ui-empty-state
+      icon="pi pi-file"
+      heading="Chưa có hợp đồng khai thác"
+      message="Bạn và các tổ chức của bạn chưa có hợp đồng khai thác phương tiện nào mà bạn được xem."
+    />
+    } } @else {
+    <ol class="records" aria-label="Hợp đồng khai thác của tôi">
+      @for (row of rows(); track row.id) {
+      <li
+        class="record"
+        [attr.data-agreement-id]="row.id"
+        [attr.data-status]="row.status"
+        [attr.data-agreement-type]="row.agreementType"
+      >
+        <div class="record-head">
+          <fp-ui-status-tag
+            [status]="row.status"
+            [label]="row.summary.status"
+            [severity]="row.summary.severity"
+          />
+          <span class="agreement-type">{{ row.summary.type }}</span>
+          <a
+            pButton
+            class="open"
+            size="small"
+            [text]="true"
+            [routerLink]="row.link"
+            [state]="detailState()"
+            [attr.aria-label]="row.linkLabel"
+          >
+            <span pButtonLabel>Xem chi tiết</span>
+            <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+          </a>
+        </div>
+        <p class="vehicle">
+          <i class="pi pi-truck" aria-hidden="true"></i>
+          <span class="visually-hidden">Phương tiện: </span>
+          <span class="plate">{{ row.vehicle }}</span>
+          @if (row.vehicleCode; as code) {
+          <code class="vehicle-code">{{ code }}</code>
+          }
+        </p>
+        <dl class="fields">
+          @for (field of row.fields; track field.label) {
+          <div class="field">
+            <dt>{{ field.label }}</dt>
+            <dd>{{ field.value }}</dd>
+          </div>
+          }
+        </dl>
+        @if (row.canTerminate) {
+        <p class="termination" data-can-terminate="true">
+          <i class="pi pi-info-circle" aria-hidden="true"></i>
+          Bạn có thể chấm dứt hợp đồng này trong trang chi tiết.
+        </p>
+        }
+      </li>
+      }
+    </ol>
+
+    @if (result.totalPages > 1) {
+    <nav class="pager" aria-label="Phân trang hợp đồng">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="busy() || result.page <= 1 ? 'true' : null"
+        (click)="result.page > 1 && goToPage(result.page - 1)"
+      >
+        <i class="pi pi-angle-left" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Trang trước</span>
+      </button>
+      <span class="page-info">
+        Trang {{ result.page }} / {{ result.totalPages }}
+      </span>
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="
+          busy() || result.page >= result.totalPages ? 'true' : null
+        "
+        (click)="result.page < result.totalPages && goToPage(result.page + 1)"
+      >
+        <span pButtonLabel>Trang sau</span>
+        <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+      </button>
+    </nav>
+    } }
+  </div>
+  } @else if (state().kind === 'loading') {
+  <fp-ui-loading-state message="Đang tải hợp đồng khai thác…" />
+  }
+</fp-ui-page-container>

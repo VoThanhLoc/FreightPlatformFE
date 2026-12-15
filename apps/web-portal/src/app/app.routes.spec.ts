@@ -35,10 +35,13 @@ import { PORTAL_NAVIGATION } from './layout/navigation';
 
 const APP_TITLE = 'FreightPlatform Portal';
 const navItems = PORTAL_NAVIGATION.flatMap((section) => section.items);
-// Pages that are still placeholders (Organizations and Vehicles have their own
-// tests below).
+// Pages that are still placeholders (Organizations, Vehicles and the vehicle
+// agreements have their own tests below).
 const placeholderItems = navItems.filter(
-  (item) => item.route !== '/organizations' && item.route !== '/vehicles',
+  (item) =>
+    item.route !== '/organizations' &&
+    item.route !== '/vehicles' &&
+    item.route !== '/vehicle-agreements',
 );
 const acme = anOrganization({
   id: 'org-acme',
@@ -216,6 +219,7 @@ describe('Portal routing', () => {
         'Dashboard',
         'Organizations',
         'Vehicles',
+        'My Agreements',
         'Drivers',
         'Shipments',
         'Quotations',
@@ -642,6 +646,80 @@ describe('Portal routing', () => {
 
       expect(router.url).toBe('/login');
       document.querySelectorAll('.p-menu').forEach((menu) => menu.remove());
+    });
+
+    describe('vehicle agreements', () => {
+      const vehicleId = '0193a8c0-0000-7000-8000-0000000000f1';
+      const agreementId = '0193a8c0-0000-7000-8000-0000000000e1';
+
+      it('lazy-loads the agreements across vehicles at /vehicle-agreements', async () => {
+        await signInAndOpen('/vehicle-agreements');
+        const backend = TestBed.inject(HttpTestingController);
+        let list;
+        for (let tick = 0; tick < 50 && !list; tick++) {
+          list = backend.match('/api/vehicle-operating-agreements')[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        list?.flush(
+          aPage([
+            aVehicleAgreement({
+              id: agreementId,
+              vehicleId,
+              licensePlate: '51C12345',
+              vehicleCode: 'VH-00000000000A',
+            }),
+          ]),
+        );
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        expect(text('main h1')).toBe('Hợp đồng của tôi');
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
+          'Hợp đồng của tôi',
+        );
+        expect(text('aside a.active')).toBe('My Agreements');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `Hợp đồng của tôi | ${APP_TITLE}`,
+        );
+        expect(page().querySelectorAll('li.record')).toHaveLength(1);
+      });
+
+      it('lazy-loads an agreement under the list, never under its vehicle', async () => {
+        await signInAndOpen(`/vehicle-agreements/${vehicleId}/${agreementId}`);
+        const backend = TestBed.inject(HttpTestingController);
+        let agreement;
+        for (let tick = 0; tick < 50 && !agreement; tick++) {
+          agreement = backend.match(
+            `/api/vehicles/${vehicleId}/operating-agreements/${agreementId}`,
+          )[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        agreement?.flush(
+          aVehicleAgreement({
+            id: agreementId,
+            vehicleId,
+            agreementType: 'LEASE',
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+
+        expect(
+          page().querySelector('fp-vehicle-agreement-detail-page'),
+        ).not.toBeNull();
+        // Read alongside for its permissions, as under the vehicle.
+        expect(backend.match(`/api/vehicles/${vehicleId}`)).toHaveLength(1);
+        const trail = Array.from(
+          page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+        ).map((item) => item.textContent?.trim());
+        expect(trail).toEqual(['Hợp đồng của tôi', 'Cho thuê xe']);
+        expect(text('main h1')).toBe('Hợp đồng cho thuê xe');
+        expect(text('a.back')).toBe('Về hợp đồng của tôi');
+        expect(page().querySelector('a.back')?.getAttribute('href')).toBe(
+          '/vehicle-agreements',
+        );
+        expect(text('aside a.active')).toBe('My Agreements');
+      });
     });
 
     describe('vehicles', () => {

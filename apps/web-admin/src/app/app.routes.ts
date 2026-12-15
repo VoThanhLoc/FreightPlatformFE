@@ -37,6 +37,11 @@ export const appRoutes: Routes = [
             loadChildren: () => import('./features/users/users.routes'),
           },
           {
+            path: 'agreement-verifications',
+            loadChildren: () =>
+              import('./features/vehicle-verifications/vehicle-verifications.routes'),
+          },
+          {
             path: 'system-configuration',
             loadChildren: () =>
               import('./features/system-configuration/system-configuration.routes'),

@@ -19,6 +19,16 @@ export const ADMIN_NAVIGATION: readonly NavSection[] = [
     ],
   },
   {
+    label: 'Verification',
+    items: [
+      {
+        label: 'Agreement Verification',
+        route: '/agreement-verifications',
+        icon: 'pi pi-file-check',
+      },
+    ],
+  },
+  {
     label: 'Platform',
     items: [
       {

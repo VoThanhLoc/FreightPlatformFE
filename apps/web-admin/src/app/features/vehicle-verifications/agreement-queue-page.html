@@ -1,0 +1,127 @@
+<fp-ui-page-container
+  [heading]="heading"
+  description="Operating agreements waiting for platform verification, oldest submission first."
+>
+  @if (result(); as result) { @if (result.totalCount > 0) {
+  <p class="summary" aria-live="polite">
+    {{ result.totalCount }} {{ result.totalCount === 1 ? 'agreement' :
+    'agreements' }} waiting
+  </p>
+  } } @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="The queue could not be loaded"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Try again' : null"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Reference: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } @else if (result(); as result) {
+  <div class="results" [attr.aria-busy]="busy() ? 'true' : null">
+    @if (pastLastPage()) {
+    <fp-ui-empty-state
+      icon="pi pi-search"
+      heading="This page is empty"
+      message="The queue may have changed since it was opened."
+    >
+      <button pButton type="button" [outlined]="true" (click)="goToPage(1)">
+        <span pButtonLabel>Go to the first page</span>
+      </button>
+    </fp-ui-empty-state>
+    } @else if (rows().length === 0) {
+    <fp-ui-empty-state
+      icon="pi pi-check-circle"
+      heading="No agreements waiting"
+      message="There are no operating agreements pending verification."
+    />
+    } @else {
+    <ol class="records" aria-label="Agreements pending verification">
+      @for (row of rows(); track row.id) {
+      <li
+        class="record"
+        [attr.data-agreement-id]="row.id"
+        [attr.data-status]="row.status"
+      >
+        <div class="record-head">
+          <fp-ui-status-tag
+            [status]="row.status"
+            [label]="row.statusLabel"
+            [severity]="severity(row.status)"
+          />
+          <span class="agreement-type">{{ row.type }}</span>
+          <a
+            pButton
+            class="open"
+            size="small"
+            [outlined]="true"
+            [routerLink]="row.link"
+            [state]="reviewState()"
+            [attr.aria-label]="row.linkLabel"
+          >
+            <span pButtonLabel>Review</span>
+            <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+          </a>
+        </div>
+        <p class="vehicle">
+          <i class="pi pi-truck" aria-hidden="true"></i>
+          <span class="visually-hidden">Vehicle: </span>
+          <span class="plate">{{ row.plate }}</span>
+          <code class="vehicle-code">{{ row.vehicleCode }}</code>
+        </p>
+        <dl class="fields">
+          <div class="field">
+            <dt>Owner</dt>
+            <dd>{{ row.owner }}</dd>
+          </div>
+          <div class="field">
+            <dt>Operator</dt>
+            <dd>{{ row.operator }}</dd>
+          </div>
+          <div class="field">
+            <dt>Period</dt>
+            <dd>{{ row.period }}</dd>
+          </div>
+          <div class="field">
+            <dt>Submitted</dt>
+            <dd>{{ row.submitted }}</dd>
+          </div>
+        </dl>
+      </li>
+      }
+    </ol>
+    @if (result.totalPages > 1) {
+    <nav class="pager" aria-label="Queue pages">
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="busy() || result.page <= 1 ? 'true' : null"
+        (click)="result.page > 1 && goToPage(result.page - 1)"
+      >
+        <i class="pi pi-angle-left" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Previous</span>
+      </button>
+      <span class="page-info">
+        Page {{ result.page }} of {{ result.totalPages }}
+      </span>
+      <button
+        pButton
+        type="button"
+        [outlined]="true"
+        [attr.aria-disabled]="
+          busy() || result.page >= result.totalPages ? 'true' : null
+        "
+        (click)="result.page < result.totalPages && goToPage(result.page + 1)"
+      >
+        <span pButtonLabel>Next</span>
+        <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
+      </button>
+    </nav>
+    } }
+  </div>
+  } @else if (state().kind === 'loading') {
+  <fp-ui-loading-state message="Loading the verification queue…" />
+  }
+</fp-ui-page-container>

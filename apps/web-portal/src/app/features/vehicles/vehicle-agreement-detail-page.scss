@@ -94,8 +94,33 @@ code {
   }
 }
 
-.submit-agreement {
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2);
   margin-left: auto;
+}
+
+// The optional termination reason, inside the confirmation dialog.
+.reason-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-1);
+  margin-top: var(--fp-space-4);
+
+  label {
+    font-weight: var(--fp-font-weight-semibold);
+  }
+
+  textarea {
+    width: 100%;
+    resize: vertical;
+  }
+
+  .hint {
+    color: var(--fp-color-text-muted);
+    font-size: var(--fp-font-size-xs);
+  }
 }
 
 .notice {

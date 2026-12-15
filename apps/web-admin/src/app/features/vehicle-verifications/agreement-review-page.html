@@ -1,0 +1,251 @@
+<fp-ui-page-container [heading]="heading()">
+  <a
+    pButton
+    pageActions
+    routerLink="/agreement-verifications"
+    [queryParams]="backQueryParams"
+    [text]="true"
+    class="back"
+  >
+    <i class="pi pi-arrow-left" pButtonIcon aria-hidden="true"></i>
+    <span pButtonLabel>Back to the queue</span>
+  </a>
+
+  <div class="notices" aria-live="polite">
+    @if (checking(); as checking) {
+    <p class="notice info" role="status" data-notice="checking">
+      <i class="pi pi-spin pi-spinner" aria-hidden="true"></i>
+      No answer was received. Reading the agreement again to see whether it was
+      {{ actionNames[checking] }}…
+    </p>
+    } @if (notice(); as notice) { @switch (notice.kind) { @case ('verified') {
+    <p class="notice success" role="status" data-notice="verified">
+      <i class="pi pi-check-circle" aria-hidden="true"></i>
+      @if (notice.reconciled) { The reply was lost, but the agreement read again
+      shows your verification: it is now {{ view()?.statusLabel }}. } @else {
+      Agreement verified. The API now reports it as {{ view()?.statusLabel }}. }
+    </p>
+    } @case ('rejected') {
+    <p class="notice success" role="status" data-notice="rejected">
+      <i class="pi pi-check-circle" aria-hidden="true"></i>
+      @if (notice.reconciled) { The reply was lost, but the agreement read again
+      shows your rejection: it is now {{ view()?.statusLabel }}. } @else {
+      Agreement rejected. The API now reports it as {{ view()?.statusLabel }}. }
+    </p>
+    } @case ('refused') {
+    <div class="notice error" role="alert" data-notice="refused">
+      <i class="pi pi-times-circle" aria-hidden="true"></i>
+      <div>
+        <p>
+          The agreement was not {{ actionNames[notice.action] }}. {{
+          notice.message }}
+        </p>
+        @if (notice.traceId) {
+        <p class="trace">Reference: <code>{{ notice.traceId }}</code></p>
+        }
+      </div>
+    </div>
+    } @case ('still-pending') {
+    <div class="notice warn" role="alert" data-notice="still-pending">
+      <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+      <div>
+        <p>
+          No answer was received, and the agreement is still pending
+          verification: it was not {{ actionNames[notice.action] }}. Nothing was
+          sent again; you can try again.
+        </p>
+        @if (notice.traceId) {
+        <p class="trace">Reference: <code>{{ notice.traceId }}</code></p>
+        }
+      </div>
+    </div>
+    } @case ('other-status') {
+    <div class="notice warn" role="alert" data-notice="other-status">
+      <i class="pi pi-question-circle" aria-hidden="true"></i>
+      <div>
+        <p>
+          No answer was received. The agreement read again is {{
+          notice.statusLabel }}, not {{ actionNames[notice.action] }} by you, so
+          this request cannot be confirmed as {{ actionNames[notice.action] }}.
+          Nothing was sent again.
+        </p>
+        @if (notice.traceId) {
+        <p class="trace">Reference: <code>{{ notice.traceId }}</code></p>
+        }
+      </div>
+    </div>
+    } @case ('not-found') {
+    <div class="notice warn" role="alert" data-notice="not-found">
+      <i class="pi pi-question-circle" aria-hidden="true"></i>
+      <div>
+        <p>
+          No answer was received, and the agreement can no longer be found. It
+          cannot be confirmed as {{ actionNames[notice.action] }}. Nothing was
+          sent again.
+        </p>
+        @if (notice.traceId) {
+        <p class="trace">Reference: <code>{{ notice.traceId }}</code></p>
+        }
+      </div>
+    </div>
+    } @case ('unknown') {
+    <div class="notice warn" role="alert" data-notice="unknown">
+      <i class="pi pi-question-circle" aria-hidden="true"></i>
+      <div>
+        <p>
+          No answer was received, and the agreement could not be read again to
+          check the result. The agreement may or may not have been {{
+          actionNames[notice.action] }}. Nothing was sent again; check before
+          deciding again.
+        </p>
+        @if (notice.traceId) {
+        <p class="trace">Reference: <code>{{ notice.traceId }}</code></p>
+        }
+        <button
+          pButton
+          type="button"
+          size="small"
+          [outlined]="true"
+          [disabled]="busy()"
+          (click)="checkAgain()"
+        >
+          <span pButtonLabel>Check again</span>
+        </button>
+      </div>
+    </div>
+    } } }
+  </div>
+
+  @switch (state().kind) { @case ('loading') {
+  <fp-ui-loading-state message="Loading the agreement…" />
+  } @case ('not-found') {
+  <fp-ui-empty-state
+    icon="pi pi-inbox"
+    heading="Agreement not found"
+    message="No such agreement exists on this vehicle."
+  />
+  } @case ('failed') { @if (failure(); as failure) {
+  <fp-ui-error-state
+    heading="The agreement could not be loaded"
+    [message]="failure.message"
+    [retryLabel]="failure.retryable ? 'Try again' : null"
+    (retry)="retry()"
+  >
+    @if (failure.error.traceId; as traceId) {
+    <p class="trace">Reference: <code>{{ traceId }}</code></p>
+    }
+  </fp-ui-error-state>
+  } } @default { @if (view(); as view) {
+  <div class="summary">
+    <fp-ui-status-tag
+      [status]="view.status"
+      [label]="view.statusLabel"
+      [severity]="view.severity"
+    />
+    @if (!view.pending) {
+    <p class="not-pending">Not waiting for verification.</p>
+    } @if (canReview()) {
+    <div class="actions">
+      <button
+        pButton
+        type="button"
+        class="verify"
+        [loading]="sending() === 'verify'"
+        [disabled]="busy()"
+        (click)="ask('verify')"
+      >
+        <i class="pi pi-check" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Verify</span>
+      </button>
+      <button
+        pButton
+        type="button"
+        class="reject"
+        severity="danger"
+        [outlined]="true"
+        [loading]="sending() === 'reject'"
+        [disabled]="busy()"
+        (click)="ask('reject')"
+      >
+        <i class="pi pi-times" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Reject</span>
+      </button>
+    </div>
+    }
+  </div>
+  <div class="sections">
+    @for (section of view.sections; track section.id) {
+    <section
+      class="card"
+      [attr.data-section]="section.id"
+      [attr.aria-labelledby]="'fpa-review-' + section.id"
+    >
+      <h2 [id]="'fpa-review-' + section.id">{{ section.title }}</h2>
+      <dl>
+        @for (field of section.fields; track field.label) {
+        <div class="field">
+          <dt>{{ field.label }}</dt>
+          <dd>
+            @if (field.code) {
+            <code>{{ field.value }}</code>
+            } @else { {{ field.value }} }
+          </dd>
+        </div>
+        }
+      </dl>
+    </section>
+    }
+  </div>
+  } } }
+</fp-ui-page-container>
+@if (dialog() === 'verify') { @if (view(); as view) {
+<fp-ui-confirm-dialog
+  [open]="true"
+  heading="Verify this agreement?"
+  [message]="
+    'Verifying activates ' +
+    view.question +
+    '. The API checks the owner, the end date and conflicting agreements again.'
+  "
+  confirmLabel="Verify agreement"
+  cancelLabel="Cancel"
+  [busy]="sending() === 'verify'"
+  (confirmed)="confirm()"
+  (cancelled)="cancelDialog()"
+/>
+} } @if (dialog() === 'reject') { @if (view(); as view) {
+<fp-ui-confirm-dialog
+  [open]="true"
+  heading="Reject this agreement?"
+  [message]="
+    'Rejecting ends the review of ' +
+    view.question +
+    '. The reason is kept with the agreement and its parties can read it.'
+  "
+  confirmLabel="Reject agreement"
+  cancelLabel="Cancel"
+  [danger]="true"
+  [busy]="sending() === 'reject'"
+  (confirmed)="confirm()"
+  (cancelled)="cancelDialog()"
+>
+  <div class="reason-field">
+    <label [for]="reasonId">Reason (required)</label>
+    <textarea
+      pTextarea
+      [id]="reasonId"
+      [formControl]="reason"
+      rows="3"
+      [attr.maxlength]="reasonMaxLength"
+      [readonly]="sending() === 'reject'"
+      aria-required="true"
+      [attr.aria-invalid]="!!reasonError()"
+      [attr.aria-describedby]="reasonDescribedBy()"
+    ></textarea>
+    <small class="hint" [id]="reasonId + '-hint'">
+      {{ reasonLength() }}/{{ reasonMaxLength }} characters.
+    </small>
+    <fp-ui-field-error [fieldId]="reasonId" [message]="reasonError()" />
+  </div>
+</fp-ui-confirm-dialog>
+} }

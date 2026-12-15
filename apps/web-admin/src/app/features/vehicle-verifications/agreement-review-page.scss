@@ -1,0 +1,162 @@
+:host {
+  display: block;
+}
+
+.notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-3);
+
+  &:not(:empty) {
+    margin-bottom: var(--fp-space-4);
+  }
+}
+
+.notice {
+  display: flex;
+  gap: var(--fp-space-3);
+  align-items: flex-start;
+  margin: 0;
+  padding: var(--fp-space-3) var(--fp-space-4);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+  background: var(--fp-color-surface);
+
+  p {
+    margin: 0 0 var(--fp-space-2);
+
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  > i {
+    margin-top: 0.2rem;
+  }
+
+  &.success > i {
+    color: var(--p-green-600, #16a34a);
+  }
+
+  &.error > i {
+    color: var(--p-red-600, #dc2626);
+  }
+
+  &.warn > i {
+    color: var(--p-orange-600, #ea580c);
+  }
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-3);
+  align-items: center;
+  margin: 0 0 var(--fp-space-4);
+}
+
+.not-pending {
+  margin: 0;
+  color: var(--fp-color-text-muted);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fp-space-2);
+  margin-left: auto;
+}
+
+.sections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--fp-space-4);
+}
+
+.card {
+  min-width: 0;
+  padding: var(--fp-space-5) var(--fp-space-6);
+  background: var(--fp-color-surface);
+  border: 1px solid var(--fp-color-border);
+  border-radius: var(--fp-radius-md);
+
+  h2 {
+    margin: 0 0 var(--fp-space-4);
+    font-size: var(--fp-font-size-base);
+    font-weight: var(--fp-font-weight-semibold);
+  }
+
+  dl {
+    display: flex;
+    flex-direction: column;
+    gap: var(--fp-space-3);
+    margin: 0;
+  }
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr);
+  gap: var(--fp-space-3);
+
+  dt {
+    color: var(--fp-color-text-muted);
+  }
+
+  dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+// Ids are long and unbroken: let them wrap rather than overflow.
+code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.trace {
+  color: var(--fp-color-text-muted);
+  font-size: var(--fp-font-size-sm);
+}
+
+.reason-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fp-space-1);
+  margin-top: var(--fp-space-3);
+
+  label {
+    font-weight: var(--fp-font-weight-semibold);
+  }
+
+  textarea {
+    width: 100%;
+    resize: vertical;
+  }
+
+  .hint {
+    color: var(--fp-color-text-muted);
+  }
+}
+
+// Phones and narrow tablets: one column, labels above values.
+@media (max-width: 48rem) {
+  .sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .card {
+    padding: var(--fp-space-4);
+  }
+
+  .field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--fp-space-1);
+  }
+
+  .actions {
+    margin-left: 0;
+  }
+}

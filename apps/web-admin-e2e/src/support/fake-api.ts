@@ -1,5 +1,10 @@
 import type { Page, Route } from '@playwright/test';
-import type { Organization, UserAccount } from '@freight-platform/models';
+import type {
+  Organization,
+  PendingVehicleVerification,
+  UserAccount,
+  VehicleAgreement,
+} from '@freight-platform/models';
 import { aPage, someTokens } from '@freight-platform/models/testing';
 
 /** The Development cookie of FreightPlatformBE (`appsettings.Development.json`). */
@@ -20,6 +25,14 @@ export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
  *   to (`organizationsByUser`, else `organizations`).
  * - answers `GET /api/identity/users/{userId}` from `users`, with 401
  *   without a token it issued and 403 without `IDENTITY.USER.READ`.
+ * - answers the platform verification queue of operating agreements, the
+ *   review detail of one and its verify and reject requests
+ *   (`/api/platform/vehicle-verifications`) from `agreements`, in the API's
+ *   order of checks: 401 without a token it issued, 403 without
+ *   `PLATFORM_ADMIN`, the reason (reject), 404s (`Vehicle.NotFound`, or
+ *   `Agreement.NotFound` also for another vehicle's agreement), the
+ *   self-review refusal (not for the detail, a read), then the agreement's own
+ *   rules.
  * It records what the application sent and the tokens it issued.
  */
 export class FakeApi {
@@ -42,6 +55,33 @@ export class FakeApi {
   readonly userLookupAuthHeaders: (string | undefined)[] = [];
   /** Statuses to answer the next user lookups with, one each (e.g. 503, 429). */
   readonly userLookupFailures: number[] = [];
+  /**
+   * The operating agreements (`PendingVerificationDto<AgreementDto>`), in any
+   * status and order. The queue lists those pending verification, by
+   * submission time then id, like the API; the detail returns any of them; a
+   * verify or reject changes the stored status.
+   */
+  readonly agreements: PendingVehicleVerification<VehicleAgreement>[] = [];
+  /** Agreements whose verified owner changed since submission (verify: 422). */
+  readonly ownerChanged = new Set<string>();
+  /** Every verification request: method, path, query and body. */
+  readonly verificationRequests: {
+    readonly method: string;
+    readonly path: string;
+    readonly search: string;
+    readonly body: unknown;
+  }[] = [];
+  /**
+   * Failures for the next verification requests of a kind, one each: an HTTP
+   * status (0: the connection drops), optionally after the API applied the
+   * request (the reply is lost).
+   */
+  readonly verificationFailures: {
+    readonly on: VerificationRequestKind;
+    readonly status: number;
+    readonly errorCode?: string;
+    readonly applied?: boolean;
+  }[] = [];
   /** Answer refresh-token with 401 and the memberships request with 401 (session revoked server-side). */
   revokeSession = false;
   /** Answer refresh-token with this status (e.g. 503) instead of handling it. */
@@ -116,6 +156,9 @@ export class FakeApi {
     if (userLookup && request.method() === 'GET') {
       return this.lookUpUser(route, decodeURIComponent(userLookup[1]));
     }
+    if (path.startsWith('/api/platform/vehicle-verifications/')) {
+      return this.verification(route, path);
+    }
     if (path === '/api/organizations') {
       this.organizationAuthHeaders.push(request.headers()['authorization']);
       if (this.revokeSession) {
@@ -186,6 +229,184 @@ export class FakeApi {
       : problem(route, 404, 'User.NotFound');
   }
 
+  private async verification(route: Route, path: string) {
+    const request = route.request();
+    const body = request.postDataJSON() as unknown;
+    this.verificationRequests.push({
+      method: request.method(),
+      path,
+      search: new URL(request.url()).search,
+      body,
+    });
+    const caller = this.tokenAccounts.get(
+      request.headers()['authorization']?.replace(/^Bearer /, '') ?? '',
+    );
+    if (!caller) {
+      return route.fulfill({ status: 401 });
+    }
+    if (!caller.roles.includes('PLATFORM_ADMIN')) {
+      return route.fulfill({ status: 403 });
+    }
+
+    if (
+      path === '/api/platform/vehicle-verifications/operating-agreements' &&
+      request.method() === 'GET'
+    ) {
+      const failure = this.takeFailure('queue');
+      if (failure) {
+        return failure.status === 0
+          ? route.abort('failed')
+          : problem(route, failure.status, failure.errorCode);
+      }
+      const query = new URL(request.url()).searchParams;
+      const page = Number(query.get('page') ?? 1);
+      const pageSize = Number(query.get('pageSize') ?? 20);
+      if (
+        !Number.isInteger(page) ||
+        !Number.isInteger(pageSize) ||
+        page < 1 ||
+        page > 100_000 ||
+        pageSize < 1 ||
+        pageSize > 100
+      ) {
+        return problem(route, 400, 'Paging.Invalid');
+      }
+      const ordered = this.agreements
+        .filter((entry) => entry.item.status === 'PENDING_VERIFICATION')
+        .sort(
+          (a, b) =>
+            (a.item.submittedAt ?? '').localeCompare(
+              b.item.submittedAt ?? '',
+            ) || a.item.id.localeCompare(b.item.id),
+        );
+      // The item's own vehicle code and plate are not filled in.
+      const items = ordered
+        .slice((page - 1) * pageSize, page * pageSize)
+        .map((entry) => ({
+          ...entry,
+          item: { ...entry.item, vehicleCode: null, licensePlate: null },
+        }));
+      return route.fulfill({
+        json: { ...aPage(items, page, pageSize, ordered.length) },
+      });
+    }
+
+    const review =
+      /^\/api\/platform\/vehicle-verifications\/vehicles\/([^/]+)\/operating-agreements\/([^/]+)(?:\/(verify|reject))?$/.exec(
+        path,
+      );
+    const action = review?.[3] as 'verify' | 'reject' | undefined;
+    if (!review || request.method() !== (action ? 'POST' : 'GET')) {
+      return problem(route, 404);
+    }
+    const [, vehicleId, agreementId] = review;
+    // The routes are `{vehicleId:guid}` and `{agreementId:guid}`.
+    if (!GUID.test(vehicleId) || !GUID.test(agreementId)) {
+      return problem(route, 404);
+    }
+    if (!action) {
+      return this.agreementDetail(route, vehicleId, agreementId);
+    }
+    const failure = this.takeFailure(action);
+    if (failure && !failure.applied) {
+      return failure.status === 0
+        ? route.abort('failed')
+        : problem(route, failure.status, failure.errorCode);
+    }
+
+    let reason: string | null = null;
+    if (action === 'reject') {
+      const raw = (body as { reason?: unknown } | null)?.reason;
+      if (typeof raw === 'string' && raw.length > 500) {
+        return route.fulfill({
+          status: 400,
+          contentType: 'application/problem+json',
+          json: {
+            status: 400,
+            errors: { Reason: ['The field Reason must be at most 500.'] },
+            traceId: 'e2e',
+          },
+        });
+      }
+      reason = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+      if (!reason || reason.length > 500) {
+        return problem(route, 400, 'Verification.ReasonRequired');
+      }
+    }
+    const index = this.indexOf(vehicleId, agreementId);
+    if (typeof index === 'string') {
+      return problem(route, 404, index);
+    }
+    const entry = this.agreements[index];
+    const agreement = entry.item;
+    if (
+      agreement.ownerUserId === caller.id ||
+      agreement.operatorUserId === caller.id
+    ) {
+      return problem(route, 403, 'Verification.SelfVerification');
+    }
+    if (agreement.status !== 'PENDING_VERIFICATION') {
+      return problem(route, 422, 'Agreement.NotPending');
+    }
+    if (action === 'verify' && this.ownerChanged.has(agreementId)) {
+      return problem(route, 422, 'Agreement.OwnerChanged');
+    }
+    if (reason !== null && /\p{Cc}/u.test(reason)) {
+      return problem(route, 422, 'Agreement.ReasonInvalid');
+    }
+
+    const decided: VehicleAgreement = {
+      ...agreement,
+      status: action === 'verify' ? 'ACTIVE' : 'REJECTED',
+      verifiedAt: '2026-12-15T08:00:00+00:00',
+      verifiedByUserId: caller.id,
+      rejectionReason: reason,
+    };
+    this.agreements[index] = { ...entry, item: decided };
+    // Applied, but the reply is lost.
+    if (failure) {
+      return failure.status === 0
+        ? route.abort('failed')
+        : problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: decided });
+  }
+
+  /** `GET …/vehicles/{vehicleId}/operating-agreements/{agreementId}`. */
+  private agreementDetail(
+    route: Route,
+    vehicleId: string,
+    agreementId: string,
+  ) {
+    const failure = this.takeFailure('detail');
+    if (failure) {
+      return failure.status === 0
+        ? route.abort('failed')
+        : problem(route, failure.status, failure.errorCode);
+    }
+    const index = this.indexOf(vehicleId, agreementId);
+    return typeof index === 'string'
+      ? problem(route, 404, index)
+      : route.fulfill({ json: this.agreements[index] });
+  }
+
+  /** The agreement's index, or the API's 404 code (another vehicle's: not found). */
+  private indexOf(vehicleId: string, agreementId: string): number | string {
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    if (!this.agreements.some((e) => same(e.vehicleId, vehicleId))) {
+      return 'Vehicle.NotFound';
+    }
+    const index = this.agreements.findIndex(
+      (e) => same(e.vehicleId, vehicleId) && same(e.item.id, agreementId),
+    );
+    return index < 0 ? 'Agreement.NotFound' : index;
+  }
+
+  private takeFailure(on: VerificationRequestKind) {
+    const index = this.verificationFailures.findIndex((f) => f.on === on);
+    return index < 0 ? null : this.verificationFailures.splice(index, 1)[0];
+  }
+
   /** The user an `Authorization: Bearer …` header's token was issued to. */
   ownerOf(authorization: string | undefined): string | null {
     const token = authorization?.replace(/^Bearer /, '');
@@ -196,6 +417,8 @@ export class FakeApi {
     return page.context().clearCookies({ name: REFRESH_COOKIE });
   }
 }
+
+type VerificationRequestKind = 'queue' | 'detail' | 'verify' | 'reject';
 
 const GUID =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;

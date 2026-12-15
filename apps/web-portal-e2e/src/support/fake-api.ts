@@ -582,6 +582,21 @@ const bindsToString = (value: unknown) =>
  *   `agreementDetailRequests`.
  *   The agreements come from `vehicleAgreements` (by vehicle id), returned
  *   as stored: `canTerminate` is the test's value, never computed here.
+ *   A party of an agreement (`agreementParties`, `agreementPartyRoles`)
+ *   reads it, and the vehicle's agreements it is party to, without any
+ *   relation to the vehicle (GetAsync loads the vehicle without requiring
+ *   access); the same holds for terminating it (`agreementTerminators`).
+ * - lists the caller's agreements across vehicles
+ *   (`GET /api/vehicle-operating-agreements`) like
+ *   AgreementHandler.ListMineAsync: 401, 400 `Paging.Invalid`, 400
+ *   `Agreement.StatusInvalid`, 400 `Agreement.RoleInvalid` (not OWNER or
+ *   OPERATOR, any case, spaces ignored), in that order; only then a
+ *   `myAgreementFailures` entry. Every agreement of `vehicleAgreements` the
+ *   caller is party to on the asked side (`agreementPartyRoles`), with the
+ *   status as stored, newest created first (then id), carrying the
+ *   vehicle's `vehicleCode` and `licensePlate` (from `vehicleDetails`, else
+ *   any user's vehicle summary). Query strings are kept in
+ *   `myAgreementQueries`.
  *
  * - looks up one user (`GET /api/identity/user-lookup`) like
  *   UserLookupController and LookupUserHandler: 401; then model validation
@@ -647,6 +662,23 @@ const bindsToString = (value: unknown) =>
  *   order; only then an `agreementSubmitFailures` entry (`applied` as
  *   above). The agreement becomes PENDING_VERIFICATION with `submittedAt`;
  *   answered 200. Paths are kept in `agreementSubmitRequests`.
+ * - terminates an agreement (`POST …/operating-agreements/{agreementId}/terminate`)
+ *   like AgreementHandler.TerminateAsync and Vehicle.TerminateOperatingAgreement:
+ *   a bare 404 for ids that are not GUIDs, 401, model binding of ReasonRequest
+ *   (400 without a body, `$.reason` when not a string, `Reason` over 500
+ *   characters); 404 `Vehicle.NotFound` without a relation, 404
+ *   `Agreement.NotFound`; the grant (AgreementTermination.GrantFor): the
+ *   managing party with AGREEMENT.MANAGE first, else a party of the agreement
+ *   listed in `agreementTerminators`, else 403 `Vehicle.Forbidden`; 422
+ *   `Vehicle.PartyNotActive` for a managing party in `inactiveManagerVehicles`;
+ *   then 422 `Vehicle.Decommissioned`, `Agreement.NotTerminable` (not DRAFT,
+ *   PENDING_VERIFICATION or ACTIVE as of today in UTC), `Agreement.ReasonInvalid`
+ *   (a control character left after whitespace is collapsed), in the domain's
+ *   order; only then an `agreementTerminateFailures` entry (`applied` as
+ *   above). The agreement becomes TERMINATED with `terminatedAt`, the
+ *   collapsed reason (null when blank) and `canTerminate: false`; answered
+ *   200. Paths are kept in `agreementTerminateRequests`, bodies in
+ *   `agreementTerminateBodies`.
  *
  * Its own checks are written independently of the app's, so they cannot
  * agree with it by construction.
@@ -926,6 +958,20 @@ export class FakeApi {
    * a caller who is not the managing party may read.
    */
   readonly agreementParties: Record<string, string[]> = {};
+  /**
+   * The side(s) each user (by id) is party to each agreement (by id) on, with
+   * VEHICLES.AGREEMENT.READ (themselves or an organization of theirs): what
+   * `GET /api/vehicle-operating-agreements` lists, by `role`. An agreement
+   * here is readable like one in `agreementParties`.
+   */
+  readonly agreementPartyRoles: Record<
+    string,
+    Record<string, ('OWNER' | 'OPERATOR')[]>
+  > = {};
+  /** Query strings of every `GET /api/vehicle-operating-agreements`, in order. */
+  readonly myAgreementQueries: string[] = [];
+  /** Failures for the next cross-vehicle lists, after the API's own checks. */
+  readonly myAgreementFailures: { status: number; errorCode?: string }[] = [];
   /** Query strings of every `GET …/operating-agreements`, in order. */
   readonly agreementListQueries: string[] = [];
   /** Failures for the next agreement lists, after the API's own checks. */
@@ -951,6 +997,22 @@ export class FakeApi {
   readonly agreementSubmitRequests: string[] = [];
   /** Failures for submits that pass every check (`applied` as above). */
   readonly agreementSubmitFailures: {
+    status: number;
+    errorCode?: string;
+    applied?: boolean;
+  }[] = [];
+  /**
+   * The agreements (by id) each user (by id) may terminate as a party of the
+   * agreement holding VEHICLES.AGREEMENT.MANAGE there (not as the managing
+   * party, which is checked first).
+   */
+  readonly agreementTerminators: Record<string, string[]> = {};
+  /** Paths of every `POST …/operating-agreements/{id}/terminate`, in order. */
+  readonly agreementTerminateRequests: string[] = [];
+  /** Bodies of every `POST …/operating-agreements/{id}/terminate`, in order. */
+  readonly agreementTerminateBodies: unknown[] = [];
+  /** Failures for terminations that pass every check (`applied` as above). */
+  readonly agreementTerminateFailures: {
     status: number;
     errorCode?: string;
     applied?: boolean;
@@ -1112,6 +1174,12 @@ export class FakeApi {
         decodeURIComponent(withdraw[2]),
       );
     }
+    if (
+      path === '/api/vehicle-operating-agreements' &&
+      request.method() === 'GET'
+    ) {
+      return this.listMyAgreements(route);
+    }
     const agreements =
       /^\/api\/vehicles\/([^/]+)\/operating-agreements(?:\/([^/]+))?$/.exec(
         path,
@@ -1146,6 +1214,19 @@ export class FakeApi {
         route,
         decodeURIComponent(submit[1]),
         decodeURIComponent(submit[2]),
+      );
+    }
+    const terminate =
+      /^\/api\/vehicles\/([^/]+)\/operating-agreements\/([^/]+)\/terminate$/.exec(
+        path,
+      );
+    if (terminate && request.method() === 'POST') {
+      this.agreementTerminateRequests.push(path);
+      this.agreementTerminateBodies.push(request.postData());
+      return this.terminateAgreement(
+        route,
+        decodeURIComponent(terminate[1]),
+        decodeURIComponent(terminate[2]),
       );
     }
     const vehicleStatus = /^\/api\/vehicles\/([^/]+)\/status$/.exec(path);
@@ -2577,20 +2658,131 @@ export class FakeApi {
    * party with AGREEMENT.READ) or only those it is a party to.
    */
   private agreementReader(owner: string, vehicleId: string) {
+    const parties = this.agreementPartyIds(owner);
     const access = this.vehicleAccessOf(owner, vehicleId);
     if (!access) {
-      return null;
+      // No relation: a party of one of its agreements still reads those.
+      const key = this.agreementVehicleKey(vehicleId, parties);
+      return key
+        ? {
+            vehicleId: key,
+            mayRead: (a: VehicleAgreement) => parties.has(a.id),
+            manager: false,
+          }
+        : null;
     }
     const manager =
       access.summary.relation === 'MANAGER' &&
       access.permissions.includes('VEHICLES.AGREEMENT.READ');
-    const parties = new Set(this.agreementParties[owner] ?? []);
     return {
       vehicleId: access.summary.id,
       mayRead: (agreement: VehicleAgreement) =>
         manager || parties.has(agreement.id),
       manager,
     };
+  }
+
+  /** The agreements (by id) the user is a party to with AGREEMENT.READ. */
+  private agreementPartyIds(owner: string): Set<string> {
+    return new Set([
+      ...(this.agreementParties[owner] ?? []),
+      ...Object.keys(this.agreementPartyRoles[owner] ?? {}),
+    ]);
+  }
+
+  /**
+   * The `vehicleAgreements` key of the vehicle if one of its agreements is
+   * in `agreements` (the caller is a party of it), else null.
+   */
+  private agreementVehicleKey(
+    vehicleId: string,
+    agreements: ReadonlySet<string>,
+  ): string | null {
+    const key = Object.keys(this.vehicleAgreements).find(
+      (k) => k.toLowerCase() === vehicleId.toLowerCase(),
+    );
+    return key && this.vehicleAgreements[key].some((a) => agreements.has(a.id))
+      ? key
+      : null;
+  }
+
+  /** Like AgreementHandler.ListMineAsync (see the class comment). */
+  private listMyAgreements(route: Route) {
+    const request = route.request();
+    const url = new URL(request.url());
+    this.myAgreementQueries.push(url.search);
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    const page = boundInt(url.searchParams.get('page'));
+    const pageSize = boundInt(url.searchParams.get('pageSize'));
+    if (page === 'invalid' || pageSize === 'invalid') {
+      return modelInvalid(route);
+    }
+    if (
+      !(page === null || (page >= 1 && page <= 100_000)) ||
+      !(pageSize === null || (pageSize >= 1 && pageSize <= 100))
+    ) {
+      return problem(route, 400, 'Paging.Invalid');
+    }
+    const status = (url.searchParams.get('status')?.trim() ?? '').toUpperCase();
+    const statuses = [
+      'DRAFT',
+      'PENDING_VERIFICATION',
+      'ACTIVE',
+      'EXPIRED',
+      'TERMINATED',
+      'REJECTED',
+    ];
+    if (status !== '' && !statuses.includes(status)) {
+      return problem(route, 400, 'Agreement.StatusInvalid');
+    }
+    const role = (url.searchParams.get('role')?.trim() ?? '').toUpperCase();
+    if (role !== '' && role !== 'OWNER' && role !== 'OPERATOR') {
+      return problem(route, 400, 'Agreement.RoleInvalid');
+    }
+    const failure = this.myAgreementFailures.shift();
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const sides = this.agreementPartyRoles[owner] ?? {};
+    const summaries = Object.values(this.vehiclesByUser).flat();
+    const found = Object.entries(this.vehicleAgreements)
+      .flatMap(([vehicleKey, agreements]) => {
+        const vehicle =
+          this.vehicleDetails[vehicleKey] ??
+          summaries.find(
+            (v) => v.id.toLowerCase() === vehicleKey.toLowerCase(),
+          );
+        return agreements.map((a) => ({
+          ...a,
+          vehicleCode: vehicle?.vehicleCode ?? null,
+          licensePlate: vehicle?.licensePlate ?? null,
+        }));
+      })
+      .filter((a) => {
+        const on = sides[a.id] ?? [];
+        return role === ''
+          ? on.length > 0
+          : on.includes(role as 'OWNER' | 'OPERATOR');
+      })
+      .filter((a) => status === '' || a.status === status)
+      .sort(
+        (a, b) =>
+          Date.parse(b.createdAt) - Date.parse(a.createdAt) ||
+          a.id.localeCompare(b.id),
+      );
+    const size = pageSize ?? 20;
+    const number = page ?? 1;
+    return route.fulfill({
+      json: aPage(
+        found.slice((number - 1) * size, number * size),
+        number,
+        size,
+        found.length,
+      ),
+    });
   }
 
   /** Like AgreementHandler.ListForVehicleAsync (see the class comment). */
@@ -2968,6 +3160,119 @@ export class FakeApi {
       return problem(route, failure.status, failure.errorCode);
     }
     return route.fulfill({ json: submitted });
+  }
+
+  /** Like AgreementHandler.TerminateAsync (see the class comment). */
+  private terminateAgreement(
+    route: Route,
+    vehicleId: string,
+    agreementId: string,
+  ) {
+    const request = route.request();
+    if (!GUID.test(vehicleId) || !GUID.test(agreementId)) {
+      return route.fulfill({ status: 404 });
+    }
+    const owner = this.ownerOf(request.headers()['authorization']);
+    if (!owner) {
+      return route.fulfill({ status: 401 });
+    }
+    // Model binding of ReasonRequest([StringLength(500)] string? Reason).
+    const raw = request.postData();
+    let body: unknown;
+    try {
+      body = raw ? JSON.parse(raw) : undefined;
+    } catch {
+      body = undefined;
+    }
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return modelInvalid(route);
+    }
+    const reason = (body as { reason?: unknown }).reason ?? null;
+    if (reason !== null && typeof reason !== 'string') {
+      return modelErrors(route, ['$.reason']);
+    }
+    if (reason !== null && reason.length > 500) {
+      return modelErrors(route, ['Reason']);
+    }
+    const access = this.vehicleAccessOf(owner, vehicleId);
+    // Without a relation, a party of one of its agreements still gets on.
+    const vehicleKey =
+      access?.summary.id ??
+      this.agreementVehicleKey(
+        vehicleId,
+        new Set([
+          ...this.agreementPartyIds(owner),
+          ...(this.agreementTerminators[owner] ?? []),
+        ]),
+      );
+    if (!vehicleKey) {
+      return problem(route, 404, 'Vehicle.NotFound');
+    }
+    const agreements = this.vehicleAgreements[vehicleKey] ?? [];
+    const index = agreements.findIndex(
+      (a) => a.id.toLowerCase() === agreementId.toLowerCase(),
+    );
+    if (index < 0) {
+      return problem(route, 404, 'Agreement.NotFound');
+    }
+    const agreement = agreements[index];
+    // AgreementTermination.GrantFor: the managing party first.
+    const manager =
+      !!access &&
+      access.summary.relation === 'MANAGER' &&
+      access.permissions.includes('VEHICLES.AGREEMENT.MANAGE');
+    const party = (this.agreementTerminators[owner] ?? []).includes(
+      agreement.id,
+    );
+    if (!manager && !party) {
+      return problem(route, 403, 'Vehicle.Forbidden');
+    }
+    if (
+      manager &&
+      this.inactiveManagerVehicles.some(
+        (v) => v.toLowerCase() === vehicleKey.toLowerCase(),
+      )
+    ) {
+      return problem(route, 422, 'Vehicle.PartyNotActive');
+    }
+    // Vehicle.TerminateOperatingAgreement, in its order.
+    if (this.vehicleDetails[vehicleKey]?.status === 'DECOMMISSIONED') {
+      return problem(route, 422, 'Vehicle.Decommissioned');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const lapsed =
+      agreement.status === 'ACTIVE' &&
+      agreement.endDate !== null &&
+      agreement.endDate < today;
+    if (
+      lapsed ||
+      !['DRAFT', 'PENDING_VERIFICATION', 'ACTIVE'].includes(agreement.status)
+    ) {
+      return problem(route, 422, 'Agreement.NotTerminable');
+    }
+    const collapsed = reason?.trim().replace(/\s+/g, ' ') || null;
+    // eslint-disable-next-line no-control-regex
+    if (collapsed !== null && /[\u0000-\u001f\u007f-\u009f]/.test(collapsed)) {
+      return problem(route, 422, 'Agreement.ReasonInvalid');
+    }
+    const failure = this.agreementTerminateFailures.shift();
+    if (failure && !failure.applied) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    const now = new Date().toISOString();
+    const ended: VehicleAgreement = {
+      ...agreement,
+      status: 'TERMINATED',
+      terminatedAt: now,
+      terminationReason: collapsed,
+      updatedAt: now,
+      canTerminate: false,
+    };
+    agreements[index] = ended;
+    if (failure) {
+      return problem(route, failure.status, failure.errorCode);
+    }
+    return route.fulfill({ json: ended });
   }
 
   /** Like AgreementHandler.GetAsync (see the class comment). */

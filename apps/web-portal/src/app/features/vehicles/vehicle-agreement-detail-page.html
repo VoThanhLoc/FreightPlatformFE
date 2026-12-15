@@ -2,14 +2,14 @@
   <a
     pButton
     pageActions
-    [routerLink]="vehicleLink"
+    [routerLink]="backLink"
     [queryParams]="backQueryParams"
     [state]="backState"
     [text]="true"
     class="back"
   >
     <i class="pi pi-arrow-left" pButtonIcon aria-hidden="true"></i>
-    <span pButtonLabel>Về hợp đồng của phương tiện</span>
+    <span pButtonLabel>{{ backLabel }}</span>
   </a>
   @switch (state().kind) { @case ('loading') {
   <fp-ui-loading-state message="Đang tải hợp đồng khai thác…" />
@@ -54,26 +54,65 @@
       {{ view.agreement.canTerminate ? 'Bạn được phép chấm dứt hợp đồng này.' :
       'Bạn không thể chấm dứt hợp đồng này.' }}
     </p>
-    @if (canSubmit()) {
-    <button
-      pButton
-      type="button"
-      class="submit-agreement"
-      [loading]="submitBusy()"
-      [disabled]="submitBusy()"
-      (click)="askSubmit()"
-    >
-      <i class="pi pi-send" pButtonIcon aria-hidden="true"></i>
-      <span pButtonLabel>Gửi xác minh</span>
-    </button>
-    }
+    <div class="actions">
+      @if (canSubmit()) {
+      <button
+        pButton
+        type="button"
+        class="submit-agreement"
+        [loading]="submitBusy()"
+        [disabled]="submitBusy() || terminateBusy()"
+        (click)="askSubmit()"
+      >
+        <i class="pi pi-send" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Gửi xác minh</span>
+      </button>
+      } @if (canTerminate()) {
+      <button
+        pButton
+        type="button"
+        class="terminate-agreement"
+        severity="danger"
+        [outlined]="true"
+        [loading]="terminateBusy()"
+        [disabled]="terminateBusy() || submitBusy()"
+        (click)="askTerminate()"
+      >
+        <i class="pi pi-ban" pButtonIcon aria-hidden="true"></i>
+        <span pButtonLabel>Chấm dứt hợp đồng</span>
+      </button>
+      }
+    </div>
   </div>
 
   @if (submit().kind === 'checking') {
   <p class="notice" role="status" data-notice="checking">
     Không nhận được phản hồi khi gửi. Đang đọc lại hợp đồng…
   </p>
-  } @if (notice(); as notice) { @switch (notice.kind) { @case ('submitted') {
+  } @if (terminate().kind === 'checking') {
+  <p class="notice" role="status" data-notice="checking">
+    Không nhận được phản hồi khi chấm dứt hợp đồng. Đang đọc lại hợp đồng để
+    biết hợp đồng đã bị chấm dứt hay chưa…
+  </p>
+  } @if (notice(); as notice) { @switch (notice.kind) { @case ('terminated') {
+  <p class="notice success" role="status" data-notice="terminated">
+    <i class="pi pi-check-circle" aria-hidden="true"></i>
+    {{ notice.kind === 'terminated' && notice.checked ? 'Không nhận được phản
+    hồi, nhưng hợp đồng đã được chấm dứt (đã đọc lại hợp đồng).' : 'Đã chấm dứt
+    hợp đồng.' }}
+  </p>
+  } @case ('not-terminated') { @if (notice.kind === 'not-terminated') {
+  <div class="notice failure" role="alert" data-notice="not-terminated">
+    <p>
+      Không nhận được phản hồi khi chấm dứt hợp đồng. Theo lần đọc lại mới nhất,
+      hợp đồng chưa bị chấm dứt. Yêu cầu không được gửi lại tự động; bạn có thể
+      chấm dứt lại nếu vẫn muốn.
+    </p>
+    @if (notice.traceId) {
+    <p class="trace">Mã tham chiếu: <code>{{ notice.traceId }}</code></p>
+    }
+  </div>
+  } } @case ('submitted') {
   <p class="notice success" role="status" data-notice="submitted">
     <i class="pi pi-check-circle" aria-hidden="true"></i>
     {{ notice.kind === 'submitted' && notice.checked ? 'Không nhận được phản
@@ -99,13 +138,25 @@
     }
   </div>
   } } @case ('unknown') { @if (notice.kind === 'unknown') {
-  <div class="notice failure" role="alert" data-notice="unknown">
+  <div
+    class="notice failure"
+    role="alert"
+    data-notice="unknown"
+    [attr.data-action]="notice.action"
+  >
+    @if (notice.action === 'terminate') {
+    <p>
+      Không nhận được phản hồi khi chấm dứt hợp đồng và chưa đọc lại được hợp
+      đồng ({{ notice.message }}). Hợp đồng có thể đã bị chấm dứt: hãy kiểm tra
+      lại trước khi thử lần nữa.
+    </p>
+    } @else {
     <p>
       Không nhận được phản hồi khi gửi và chưa đọc lại được hợp đồng ({{
       notice.message }}). Hợp đồng có thể đã được gửi: hãy kiểm tra lại trước
       khi gửi lần nữa.
     </p>
-    @if (notice.traceId) {
+    } @if (notice.traceId) {
     <p class="trace">Mã tham chiếu: <code>{{ notice.traceId }}</code></p>
     }
     <button
@@ -159,4 +210,35 @@
   (confirmed)="confirmSubmit()"
   (cancelled)="cancelSubmitDialog()"
 />
+} @if (terminate().kind === 'confirming' || terminate().kind === 'sending') {
+<fp-ui-confirm-dialog
+  [open]="true"
+  heading="Chấm dứt hợp đồng khai thác?"
+  [message]="terminationQuestion()"
+  confirmLabel="Chấm dứt hợp đồng"
+  cancelLabel="Hủy"
+  [danger]="true"
+  [busy]="terminate().kind === 'sending'"
+  (confirmed)="confirmTerminate()"
+  (cancelled)="cancelTerminateDialog()"
+>
+  <div class="reason-field">
+    <label [for]="reasonId">Lý do chấm dứt (không bắt buộc)</label>
+    <textarea
+      pTextarea
+      [id]="reasonId"
+      [formControl]="reason"
+      rows="3"
+      [attr.maxlength]="reasonMaxLength"
+      [readonly]="terminate().kind === 'sending'"
+      [attr.aria-invalid]="!!reasonError()"
+      [attr.aria-describedby]="reasonDescribedBy()"
+    ></textarea>
+    <small class="hint" [id]="reasonId + '-hint'">
+      {{ reasonLength() }}/{{ reasonMaxLength }} ký tự. Lý do được lưu cùng hồ
+      sơ hợp đồng.
+    </small>
+    <fp-ui-field-error [fieldId]="reasonId" [message]="reasonError()" />
+  </div>
+</fp-ui-confirm-dialog>
 }

@@ -15,8 +15,10 @@ import {
   signInForTest,
 } from '@freight-platform/auth/testing';
 import {
+  aPage,
   aPlatformAdmin,
   aUser,
+  aVehicleAgreement,
   someTokens,
 } from '@freight-platform/models/testing';
 import { provideAppTitle } from '@freight-platform/ui';
@@ -26,6 +28,10 @@ import { ADMIN_NAVIGATION } from './layout/navigation';
 
 const APP_TITLE = 'FreightPlatform Admin';
 const navItems = ADMIN_NAVIGATION.flatMap((section) => section.items);
+// Pages that read nothing on opening (the agreement queue has its own tests).
+const staticItems = navItems.filter(
+  (item) => item.route !== '/agreement-verifications',
+);
 
 describe('Admin routing', () => {
   let harness: RouterTestingHarness;
@@ -164,6 +170,7 @@ describe('Admin routing', () => {
         'Dashboard',
         'Organizations',
         'Users',
+        'Agreement Verification',
         'System Configuration',
         'Platform Fees',
         'Audit Logs',
@@ -177,7 +184,7 @@ describe('Admin routing', () => {
       expect(text('main h1')).toBe('Dashboard');
     });
 
-    it.each(navItems)(
+    it.each(staticItems)(
       'lazy-loads the $label page at $route',
       async ({ label, route }) => {
         await harness.navigateByUrl(route);
@@ -198,6 +205,70 @@ describe('Admin routing', () => {
       expect(links.map((link) => link.getAttribute('href'))).toEqual(
         navItems.map((item) => item.route),
       );
+    });
+
+    describe('agreement verification', () => {
+      const vehicleId = '0193a8c0-0000-7000-8000-0000000000f1';
+      const agreementId = '0193a8c0-0000-7000-8000-0000000000e1';
+      const queueUrl =
+        '/api/platform/vehicle-verifications/operating-agreements';
+      const entry = {
+        vehicleId,
+        vehicleCode: 'VH-00000000000A',
+        licensePlate: '51C12345',
+        item: aVehicleAgreement({
+          id: agreementId,
+          vehicleId,
+          agreementType: 'LEASE',
+          status: 'PENDING_VERIFICATION',
+        }),
+      };
+
+      const detailUrl = `/api/platform/vehicle-verifications/vehicles/${vehicleId}/operating-agreements/${agreementId}`;
+
+      async function answer(url: string, body: object) {
+        let request;
+        for (let tick = 0; tick < 50 && !request; tick++) {
+          request = backend.match((r) => r.url === url)[0];
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        request?.flush(body);
+        await new Promise((resolve) => setTimeout(resolve));
+        await harness.fixture.whenStable();
+      }
+      const answerQueue = () => answer(queueUrl, aPage([entry]));
+
+      it('lazy-loads the queue at /agreement-verifications', async () => {
+        await harness.navigateByUrl('/agreement-verifications');
+        await answerQueue();
+
+        expect(text('main h1')).toBe('Agreement Verification');
+        expect(text('fp-ui-breadcrumb [aria-current="page"]')).toBe(
+          'Agreement Verification',
+        );
+        expect(text('aside a.active')).toBe('Agreement Verification');
+        expect(TestBed.inject(Title).getTitle()).toBe(
+          `Agreement Verification | ${APP_TITLE}`,
+        );
+        expect(page().querySelectorAll('li.record')).toHaveLength(1);
+      });
+
+      it('lazy-loads a review under the queue', async () => {
+        await harness.navigateByUrl(
+          `/agreement-verifications/${vehicleId}/${agreementId}`,
+        );
+        await answer(detailUrl, entry);
+
+        expect(
+          page().querySelector('fpa-agreement-review-page'),
+        ).not.toBeNull();
+        expect(text('main h1')).toBe('Lease agreement · 51C12345');
+        const trail = Array.from(
+          page().querySelectorAll('fp-ui-breadcrumb .crumb:not(.home)'),
+        ).map((item) => item.textContent?.trim());
+        expect(trail).toEqual(['Agreement Verification', 'Agreement review']);
+        expect(text('aside a.active')).toBe('Agreement Verification');
+      });
     });
 
     it('shows the account without an organization switcher', async () => {

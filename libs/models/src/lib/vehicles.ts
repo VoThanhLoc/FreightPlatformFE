@@ -554,6 +554,58 @@ export const VehicleAgreementErrorCodes = {
   ReasonInvalid: 'Agreement.ReasonInvalid',
 } as const;
 
+// ---- Platform verification -----------------------------------------------------
+
+/**
+ * `PendingVerificationDto<T>` of the platform review endpoints
+ * (`GET /api/platform/vehicle-verifications/…`): one record for review, with
+ * the vehicle it belongs to. Queue entries are pending; the agreement review
+ * detail returns the agreement in its current status. Its `item` carries no
+ * vehicle code or plate of its own: they are these.
+ */
+export interface PendingVehicleVerification<T> {
+  readonly vehicleId: string;
+  readonly vehicleCode: string;
+  readonly licensePlate: string;
+  readonly item: T;
+}
+
+/**
+ * Paging of the review queues, as `PageRequest`: page 1–100000 (default 1),
+ * pageSize 1–100 (default 20); otherwise 400 `Paging.Invalid`.
+ */
+export interface VehicleVerificationQueueQuery {
+  readonly page?: number;
+  readonly pageSize?: number;
+}
+
+/**
+ * `ReasonRequest` of `POST /api/platform/vehicle-verifications/…/reject`. The
+ * reason is required: blank, or longer than
+ * {@link VEHICLE_AGREEMENT_REASON_MAX_LENGTH} characters once whitespace is
+ * collapsed, is 400 `Verification.ReasonRequired`; over 500 characters as sent
+ * is refused earlier by model validation (400 on `Reason`).
+ */
+export interface RejectVehicleAgreementRequest {
+  readonly reason: string;
+}
+
+/**
+ * The `errorCode`s of the platform review endpoints of FreightPlatformBE
+ * (`VehicleVerificationsController`), besides the vehicle and agreement codes
+ * (`Vehicle.NotFound`, `Agreement.NotFound`, `Vehicle.Decommissioned`,
+ * `Agreement.NotPending`, `Agreement.OwnerChanged`, `Agreement.AlreadyEnded`,
+ * `Agreement.Conflict`, `Agreement.ReasonInvalid`,
+ * `Vehicle.ConcurrentModification`). A caller without the global
+ * `PLATFORM_ADMIN` role gets a 403 without an `errorCode`.
+ */
+export const VehicleVerificationErrorCodes = {
+  /** 403: the reviewer created the record, or is (or belongs to) a party of it. */
+  SelfVerification: 'Verification.SelfVerification',
+  /** 400: a rejection without a reason, or with one over 500 characters. */
+  ReasonRequired: 'Verification.ReasonRequired',
+} as const;
+
 // ---- Inspections -------------------------------------------------------------
 
 /** `InspectionStatus` codes: the inspection's result. */
