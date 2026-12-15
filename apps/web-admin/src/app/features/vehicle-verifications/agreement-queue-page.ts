@@ -44,7 +44,9 @@ import {
   formatDateTime,
   labelOf,
   PARTY_TYPE_LABELS,
+  agreementReviewAccess,
   PendingAgreement,
+  REVIEW_ACCESS_MESSAGES,
   reviewErrorMessage,
 } from './agreement-review';
 
@@ -90,12 +92,20 @@ export interface QueueRow {
   readonly period: string;
   readonly submitted: string;
   readonly link: readonly string[];
+  /** "Review" when this reviewer may review it, else "View". */
+  readonly linkText: string;
   readonly linkLabel: string;
+  /** Whether this reviewer may review it (`agreementReviewAccess`). */
+  readonly reviewable: boolean;
+  /** Why it is not offered for review, when pending but not reviewable. */
+  readonly accessNote: string | null;
 }
 
 export function queueRow(entry: PendingAgreement): QueueRow {
   const a = entry.item;
   const type = labelOf(AGREEMENT_TYPE_LABELS, a.agreementType);
+  const access = agreementReviewAccess(entry);
+  const reviewable = access === 'review';
   return {
     id: a.id,
     vehicleId: entry.vehicleId,
@@ -109,7 +119,13 @@ export function queueRow(entry: PendingAgreement): QueueRow {
     period: agreementPeriod(a),
     submitted: a.submittedAt ? formatDateTime(a.submittedAt) : '—',
     link: ['/agreement-verifications', entry.vehicleId, a.id],
-    linkLabel: `Review the ${type.toLowerCase()} agreement of ${entry.licensePlate}`,
+    linkText: reviewable ? 'Review' : 'View',
+    linkLabel: `${reviewable ? 'Review' : 'View'} the ${type.toLowerCase()} agreement of ${entry.licensePlate}`,
+    reviewable,
+    accessNote:
+      access === 'not-allowed' || access === 'unconfirmed'
+        ? REVIEW_ACCESS_MESSAGES[access]
+        : null,
   };
 }
 
@@ -118,7 +134,8 @@ export function queueRow(entry: PendingAgreement): QueueRow {
  * (`GET /api/platform/vehicle-verifications/operating-agreements`), oldest
  * submission first, one server page at a time; the page lives in the URL.
  * Exactly what the API returns is listed: nothing is filtered or added here.
- * Each entry opens its review page.
+ * Each entry opens its review page; it says "Review" only when the API's
+ * `canReview` lets this reviewer review it (else "View", with why).
  *
  * Another page, user or a retry cancels the read in flight; only the same
  * user's previous page stays on screen while the next one loads. The queue is

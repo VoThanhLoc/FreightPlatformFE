@@ -74,6 +74,15 @@
   overflow-wrap: anywhere;
 }
 
+.access-note {
+  display: flex;
+  gap: var(--fp-space-2);
+  align-items: baseline;
+  margin: 0 0 var(--fp-space-3);
+  color: var(--fp-color-text-muted);
+  font-size: var(--fp-font-size-sm);
+}
+
 .fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));

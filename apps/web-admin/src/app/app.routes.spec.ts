@@ -222,6 +222,7 @@ describe('Admin routing', () => {
           agreementType: 'LEASE',
           status: 'PENDING_VERIFICATION',
         }),
+        canReview: true,
       };
 
       const detailUrl = `/api/platform/vehicle-verifications/vehicles/${vehicleId}/operating-agreements/${agreementId}`;

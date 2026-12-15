@@ -49,6 +49,7 @@ import {
   AGREEMENT_STATUS_LABELS,
   AGREEMENT_TYPE_LABELS,
   agreementPeriod,
+  agreementReviewAccess,
   agreementReviewSections,
   agreementStatusSeverity,
   GUID,
@@ -56,6 +57,7 @@ import {
   PendingAgreement,
   refusedReasonError,
   rejectionReasonError,
+  REVIEW_ACCESS_MESSAGES,
   reviewErrorMessage,
   reviewOutcome,
   reviewOutcomeUnknown,
@@ -145,7 +147,11 @@ const ACTION_NAMES: Readonly<Record<ReviewAction, string>> = {
  *
  * The agreement is read with the review detail (`GET …/vehicles/{vehicleId}/
  * operating-agreements/{agreementId}`), in whatever status it is; verify and
- * reject are offered only while it is pending verification.
+ * reject are offered only while it is pending verification **and** the API's
+ * `canReview` for this reviewer is exactly `true` (`agreementReviewAccess`).
+ * Otherwise the page says why; a missing or non-boolean `canReview` offers
+ * nothing. It only decides what is offered: the API checks again on verify
+ * and reject, and outcomes are read from the agreement, never from it.
  *
  * Verify (`POST …/verify`) and reject (`POST …/reject`, with a required
  * reason of at most 500 characters) are confirmed first, then sent once:
@@ -243,8 +249,14 @@ export class AgreementReviewPage {
       return null;
     }
     const type = labelOf(AGREEMENT_TYPE_LABELS, entry.item.agreementType);
+    const access = agreementReviewAccess(entry);
     return {
       entry,
+      access,
+      accessNote:
+        access === 'not-allowed' || access === 'unconfirmed'
+          ? REVIEW_ACCESS_MESSAGES[access]
+          : null,
       type,
       status: entry.item.status,
       statusLabel: labelOf(AGREEMENT_STATUS_LABELS, entry.item.status),
@@ -276,13 +288,12 @@ export class AgreementReviewPage {
     return action.kind === 'sending' ? action.action : null;
   });
   /**
-   * Verify and reject are offered for an agreement pending verification, with
-   * no unknown outcome left to check.
+   * Verify and reject are offered for an agreement pending verification that
+   * the API lets this reviewer review (`canReview` exactly `true`), with no
+   * unknown outcome left to check.
    */
   protected readonly canReview = computed(
-    () =>
-      this.entry()?.item.status === 'PENDING_VERIFICATION' &&
-      this.notice()?.kind !== 'unknown',
+    () => this.view()?.access === 'review' && this.notice()?.kind !== 'unknown',
   );
   protected readonly dialog = computed(() => {
     const action = this.action();

@@ -60,6 +60,14 @@
   color: var(--fp-color-text-muted);
 }
 
+.access-note {
+  display: flex;
+  gap: var(--fp-space-2);
+  align-items: baseline;
+  margin: 0;
+  color: var(--fp-color-text-muted);
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

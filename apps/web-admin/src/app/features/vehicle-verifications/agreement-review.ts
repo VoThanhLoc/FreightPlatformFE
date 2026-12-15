@@ -4,9 +4,9 @@ import {
   SessionUnavailableError,
 } from '@freight-platform/api';
 import {
-  PendingVehicleVerification,
   VEHICLE_AGREEMENT_REASON_MAX_LENGTH,
   VehicleAgreement,
+  VehicleAgreementReview,
   VehicleAgreementErrorCodes,
   VehicleAgreementStatus,
   VehicleAgreementType,
@@ -16,10 +16,51 @@ import {
 import { StatusSeverity } from '@freight-platform/ui';
 
 /**
- * One agreement for review with its vehicle: a queue entry, or the review
- * detail (the same shape, in any status).
+ * One agreement for review with its vehicle and the API's `canReview` for the
+ * signed-in reviewer: a queue entry, or the review detail (the same shape, in
+ * any status).
  */
-export type PendingAgreement = PendingVehicleVerification<VehicleAgreement>;
+export type PendingAgreement = VehicleAgreementReview;
+
+// ---- Who may review -------------------------------------------------------------
+
+/**
+ * Whether verify and reject are offered for an agreement, from the API's
+ * answer only (never from roles, parties or anything held here):
+ * - `review`: pending verification, and `canReview` is exactly `true`;
+ * - `not-pending`: any other status (whatever `canReview` says);
+ * - `not-allowed`: pending, but `canReview` is `false` (this reviewer
+ *   created the agreement or is, or belongs to, one of its parties);
+ * - `unconfirmed`: pending, but `canReview` is missing or not a boolean: a
+ *   response this app cannot trust, so nothing is offered.
+ * The API checks everything again on verify and reject.
+ */
+export type AgreementReviewAccess =
+  'review' | 'not-pending' | 'not-allowed' | 'unconfirmed';
+
+export function agreementReviewAccess(
+  entry: PendingAgreement,
+): AgreementReviewAccess {
+  if (entry.item.status !== 'PENDING_VERIFICATION') {
+    return 'not-pending';
+  }
+  const canReview: unknown = entry.canReview;
+  return canReview === true
+    ? 'review'
+    : canReview === false
+      ? 'not-allowed'
+      : 'unconfirmed';
+}
+
+/** Why a pending agreement is not offered for review, by access. */
+export const REVIEW_ACCESS_MESSAGES: Readonly<
+  Record<'not-allowed' | 'unconfirmed', string>
+> = {
+  'not-allowed':
+    'You cannot review this agreement: you created it, or you (or an organization you belong to) are a party to it. Another administrator must review it.',
+  unconfirmed:
+    'Whether you may review this agreement could not be confirmed from the server’s answer, so it cannot be reviewed here. Reload the page; if this persists, report it.',
+};
 
 // ---- Labels -------------------------------------------------------------------
 

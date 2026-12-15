@@ -27,7 +27,11 @@ const VEHICLE = '0193a8c0-0000-7000-8000-0000000000f1';
 const queueUrl = '/api/platform/vehicle-verifications/operating-agreements';
 const isQueue = (r: HttpRequest<unknown>) => r.url === queueUrl;
 
-function anEntry(n: number, overrides = {}): PendingAgreement {
+function anEntry(
+  n: number,
+  overrides = {},
+  canReview: unknown = true,
+): PendingAgreement {
   const id = `0193a8c0-0000-7000-8000-${String(n).padStart(12, '0')}`;
   return {
     vehicleId: VEHICLE,
@@ -45,7 +49,9 @@ function anEntry(n: number, overrides = {}): PendingAgreement {
       submittedAt: '2026-02-20T03:00:00+00:00',
       ...overrides,
     }),
-  };
+    // As the API sends it; anything but a boolean is a contract error.
+    ...(canReview === 'omit' ? {} : { canReview }),
+  } as PendingAgreement;
 }
 
 @Component({ template: 'review' })
@@ -186,6 +192,47 @@ describe('AgreementQueuePage', () => {
     });
     // No technical ids on screen.
     expect(el().textContent).not.toContain(VEHICLE);
+  });
+
+  it('offers "Review" only where the API lets this reviewer review, saying why elsewhere', async () => {
+    await open();
+    const request = await answer([
+      anEntry(1),
+      anEntry(2, {}, false),
+      anEntry(3, {}, 'omit'),
+      anEntry(4, {}, 'true'),
+    ]);
+    expect(request.request.method).toBe('GET');
+    const [mine, others, missing, invalid] = records();
+    const link = (record: HTMLElement) =>
+      record.querySelector<HTMLAnchorElement>('a.open');
+    const note = (record: HTMLElement) =>
+      squash(record.querySelector('[data-access-note]')?.textContent);
+
+    expect(mine.dataset['reviewable']).toBe('true');
+    expect(squash(link(mine)?.textContent)).toBe('Review');
+    expect(link(mine)?.getAttribute('aria-label')).toBe(
+      'Review the lease agreement of 51C12341',
+    );
+    expect(mine.querySelector('[data-access-note]')).toBeNull();
+
+    expect(others.dataset['reviewable']).toBe('false');
+    expect(squash(link(others)?.textContent)).toBe('View');
+    expect(link(others)?.getAttribute('aria-label')).toBe(
+      'View the lease agreement of 51C12342',
+    );
+    expect(note(others)).toContain('You cannot review this agreement');
+
+    // A missing or non-boolean canReview is never permission.
+    for (const record of [missing, invalid]) {
+      expect(record.dataset['reviewable']).toBe('false');
+      expect(squash(link(record)?.textContent)).toBe('View');
+      expect(note(record)).toContain('could not be confirmed');
+    }
+    // Every entry still opens its own page, read again there.
+    expect(link(others)?.getAttribute('href')).toBe(
+      `/agreement-verifications/${VEHICLE}/${anEntry(2).item.id}`,
+    );
   });
 
   it('opens the review of an entry, remembering the queue page', async () => {

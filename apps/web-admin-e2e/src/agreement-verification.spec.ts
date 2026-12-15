@@ -237,6 +237,9 @@ test.describe('agreement verification', () => {
       }),
     );
     const third = '0193a8c0-0000-7000-8000-0000000000e3';
+    // A stale canReview offered it (e.g. the admin joined a party since):
+    // the API refuses it on verify all the same.
+    api.canReviewOverrides.set(third, true);
     await openReview(page, '51C33333');
     const reads = detailReads(api, third);
     await page.getByRole('button', { name: 'Verify', exact: true }).click();
@@ -257,6 +260,135 @@ test.describe('agreement verification', () => {
     expect(
       api.verificationRequests.filter((r) => r.method === 'POST'),
     ).toHaveLength(1);
+  });
+
+  test.describe('who may review (canReview)', () => {
+    const PARTY = '0193a8c0-0000-7000-8000-0000000000e4';
+    const CREATED = '0193a8c0-0000-7000-8000-0000000000e5';
+    const reviewUrl = (agreement: string) =>
+      `agreement-verifications/${VEHICLE}/${agreement}`;
+    const accessNote = (page: Page) => page.locator('[data-access-note]');
+    const actions = (page: Page) =>
+      page.getByRole('button', { name: /^(Verify|Reject)$/ });
+
+    test.beforeEach(() => {
+      // The admin is the operator of one, and created the other.
+      api.agreements.push(
+        anEntry(PARTY, '51C44444', {
+          operatorType: 'USER',
+          operatorOrganizationId: null,
+          operatorUserId: ADMIN.id,
+          submittedAt: '2026-02-23T03:00:00+00:00',
+        }),
+        anEntry(CREATED, '51C55555', {
+          submittedAt: '2026-02-24T03:00:00+00:00',
+        }),
+      );
+      api.agreementCreators.set(CREATED, ADMIN.id);
+    });
+
+    test('the queue offers Review only where the API allows it', async ({
+      page,
+    }) => {
+      await openQueue(page);
+      const row = (plate: string) => records(page).filter({ hasText: plate });
+      await expect(
+        row('51C11111').getByRole('link', {
+          name: 'Review the lease agreement of 51C11111',
+        }),
+      ).toBeVisible();
+      await expect(row('51C11111').locator('[data-access-note]')).toHaveCount(
+        0,
+      );
+      for (const plate of ['51C44444', '51C55555']) {
+        await expect(
+          row(plate).getByRole('link', {
+            name: `View the lease agreement of ${plate}`,
+          }),
+        ).toBeVisible();
+        await expect(row(plate).locator('[data-access-note]')).toContainText(
+          'You cannot review this agreement',
+        );
+      }
+      expect(api.verificationRequests.every((r) => r.method === 'GET')).toBe(
+        true,
+      );
+    });
+
+    test('an eligible admin sees Verify and Reject, from the queue and by direct link', async ({
+      page,
+    }) => {
+      await openReview(page, '51C11111');
+      await expect(actions(page)).toHaveCount(2);
+      await expect(accessNote(page)).toHaveCount(0);
+
+      const queue = queueReads(api);
+      await page.goto(reviewUrl(SECOND));
+      await expect(page.locator('.summary')).toContainText(
+        'Pending verification',
+      );
+      await expect(actions(page)).toHaveCount(2);
+      // The direct link reads the detail only, never the queue.
+      expect(detailReads(api, SECOND)).toBe(1);
+      expect(queueReads(api)).toBe(queue);
+    });
+
+    test('an ineligible admin sees the agreement and why, with no action and nothing sent', async ({
+      page,
+    }) => {
+      await openQueue(page);
+      await page
+        .getByRole('link', { name: 'View the lease agreement of 51C44444' })
+        .click();
+      await expect(page.locator('.summary')).toContainText(
+        'Pending verification',
+      );
+      await expect(accessNote(page)).toContainText(
+        'you created it, or you (or an organization you belong to) are a party to it',
+      );
+      await expect(actions(page)).toHaveCount(0);
+
+      // The creator, opened directly: the same answer.
+      await page.goto(reviewUrl(CREATED));
+      await expect(page.locator('.summary')).toContainText(
+        'Pending verification',
+      );
+      await expect(accessNote(page)).toContainText(
+        'You cannot review this agreement',
+      );
+      await expect(actions(page)).toHaveCount(0);
+      expect(
+        api.verificationRequests.filter((r) => r.method === 'POST'),
+      ).toHaveLength(0);
+    });
+
+    test('a missing or invalid canReview offers nothing, in the queue and the detail', async ({
+      page,
+    }) => {
+      api.canReviewOverrides.set(FIRST, 'omit');
+      api.canReviewOverrides.set(SECOND, 'yes');
+      await openQueue(page);
+      for (const plate of ['51C11111', '51C22222']) {
+        const row = records(page).filter({ hasText: plate });
+        await expect(
+          row.getByRole('link', {
+            name: `View the lease agreement of ${plate}`,
+          }),
+        ).toBeVisible();
+        await expect(row.locator('[data-access-note]')).toContainText(
+          'could not be confirmed',
+        );
+      }
+      await page.goto(reviewUrl(FIRST));
+      await expect(page.locator('.summary')).toContainText(
+        'Pending verification',
+      );
+      await expect(accessNote(page)).toContainText('could not be confirmed');
+      await expect(actions(page)).toHaveCount(0);
+      expect(
+        api.verificationRequests.filter((r) => r.method === 'POST'),
+      ).toHaveLength(0);
+    });
   });
 
   test('explains an owner change and suggests rejecting instead', async ({
@@ -382,7 +514,10 @@ test.describe('agreement verification', () => {
     ).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Check again' }).click();
-    await expect(notice(page)).toHaveAttribute('data-notice', 'verified');
+    // While it reads, "checking" shows beside the previous notice: wait for
+    // the outcome, then it is the only notice left.
+    await expect(page.locator('[data-notice="verified"]')).toBeVisible();
+    await expect(notice(page)).toHaveCount(1);
     expect(detailReads(api, FIRST)).toBe(reads + 2);
     expect(posts(api, reviewPath(FIRST, 'verify'))).toHaveLength(1);
     expect(queueReads(api)).toBe(queue);

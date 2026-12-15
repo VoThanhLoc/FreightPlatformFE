@@ -144,6 +144,11 @@
     />
     @if (!view.pending) {
     <p class="not-pending">Not waiting for verification.</p>
+    } @else if (view.accessNote) {
+    <p class="access-note" data-access-note [attr.data-access]="view.access">
+      <i class="pi pi-lock" aria-hidden="true"></i>
+      {{ view.accessNote }}
+    </p>
     } @if (canReview()) {
     <div class="actions">
       <button

@@ -32,7 +32,13 @@ export const REFRESH_COOKIE = 'FreightPlatform.Refresh';
  *   `PLATFORM_ADMIN`, the reason (reject), 404s (`Vehicle.NotFound`, or
  *   `Agreement.NotFound` also for another vehicle's agreement), the
  *   self-review refusal (not for the detail, a read), then the agreement's own
- *   rules.
+ *   rules. The queue and the detail answer `AgreementReviewDto`: each entry
+ *   with `canReview` for the caller, from the same rule the self-review
+ *   refusal applies (`reviewerMayReview`: not its creator in
+ *   `agreementCreators`, not its owner or operator user). An entry of
+ *   `canReviewOverrides` replaces that value in both answers (`'omit'`
+ *   leaves the field out), to send a broken contract; verify and reject keep
+ *   applying the real rule.
  * It records what the application sent and the tokens it issued.
  */
 export class FakeApi {
@@ -62,6 +68,13 @@ export class FakeApi {
    * verify or reject changes the stored status.
    */
   readonly agreements: PendingVehicleVerification<VehicleAgreement>[] = [];
+  /** The user who created each agreement (by agreement id): not its reviewer. */
+  readonly agreementCreators = new Map<string, string>();
+  /**
+   * `canReview` to send instead of the computed one, by agreement id, in the
+   * queue and the detail (`'omit'`: no field at all).
+   */
+  readonly canReviewOverrides = new Map<string, unknown>();
   /** Agreements whose verified owner changed since submission (verify: 422). */
   readonly ownerChanged = new Set<string>();
   /** Every verification request: method, path, query and body. */
@@ -282,10 +295,15 @@ export class FakeApi {
       // The item's own vehicle code and plate are not filled in.
       const items = ordered
         .slice((page - 1) * pageSize, page * pageSize)
-        .map((entry) => ({
-          ...entry,
-          item: { ...entry.item, vehicleCode: null, licensePlate: null },
-        }));
+        .map((entry) =>
+          this.reviewDto(
+            {
+              ...entry,
+              item: { ...entry.item, vehicleCode: null, licensePlate: null },
+            },
+            caller.id,
+          ),
+        );
       return route.fulfill({
         json: { ...aPage(items, page, pageSize, ordered.length) },
       });
@@ -305,7 +323,7 @@ export class FakeApi {
       return problem(route, 404);
     }
     if (!action) {
-      return this.agreementDetail(route, vehicleId, agreementId);
+      return this.agreementDetail(route, vehicleId, agreementId, caller.id);
     }
     const failure = this.takeFailure(action);
     if (failure && !failure.applied) {
@@ -339,10 +357,7 @@ export class FakeApi {
     }
     const entry = this.agreements[index];
     const agreement = entry.item;
-    if (
-      agreement.ownerUserId === caller.id ||
-      agreement.operatorUserId === caller.id
-    ) {
+    if (!this.reviewerMayReview(agreement, caller.id)) {
       return problem(route, 403, 'Verification.SelfVerification');
     }
     if (agreement.status !== 'PENDING_VERIFICATION') {
@@ -377,6 +392,7 @@ export class FakeApi {
     route: Route,
     vehicleId: string,
     agreementId: string,
+    callerId: string,
   ) {
     const failure = this.takeFailure('detail');
     if (failure) {
@@ -387,7 +403,44 @@ export class FakeApi {
     const index = this.indexOf(vehicleId, agreementId);
     return typeof index === 'string'
       ? problem(route, 404, index)
-      : route.fulfill({ json: this.agreements[index] });
+      : route.fulfill({
+          json: this.reviewDto(this.agreements[index], callerId),
+        });
+  }
+
+  /**
+   * AgreementReview.CanReview: not the agreement's creator, owner or operator
+   * (organization membership is not modelled). The one rule of `canReview`
+   * and of the self-review refusal.
+   */
+  private reviewerMayReview(agreement: VehicleAgreement, callerId: string) {
+    const same = (a: string | null | undefined) =>
+      !!a && a.toLowerCase() === callerId.toLowerCase();
+    return !(
+      same(this.agreementCreators.get(agreement.id)) ||
+      same(agreement.ownerUserId) ||
+      same(agreement.operatorUserId)
+    );
+  }
+
+  /** `AgreementReviewDto` of an entry for the caller (see the class comment). */
+  private reviewDto(
+    entry: PendingVehicleVerification<VehicleAgreement>,
+    callerId: string,
+  ): Record<string, unknown> {
+    const dto: Record<string, unknown> = {
+      ...entry,
+      canReview: this.reviewerMayReview(entry.item, callerId),
+    };
+    if (this.canReviewOverrides.has(entry.item.id)) {
+      const override = this.canReviewOverrides.get(entry.item.id);
+      if (override === 'omit') {
+        delete dto['canReview'];
+      } else {
+        dto['canReview'] = override;
+      }
+    }
+    return dto;
   }
 
   /** The agreement's index, or the API's 404 code (another vehicle's: not found). */

@@ -2,9 +2,9 @@ import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import {
   PagedResult,
-  PendingVehicleVerification,
   RejectVehicleAgreementRequest,
   VehicleAgreement,
+  VehicleAgreementReview,
   VehicleVerificationQueueQuery,
 } from '@freight-platform/models';
 import { Observable } from 'rxjs';
@@ -25,30 +25,33 @@ export class VehicleVerificationsApi {
 
   /**
    * `GET …/operating-agreements`: the agreements pending verification across
-   * vehicles, oldest submission first, with each vehicle's code and plate.
+   * vehicles, oldest submission first, with each vehicle's code and plate
+   * and whether the signed-in reviewer may review it (`canReview`).
    */
   listPendingAgreements(
     filter: VehicleVerificationQueueQuery = {},
-  ): Observable<PagedResult<PendingVehicleVerification<VehicleAgreement>>> {
-    return this.http.get<
-      PagedResult<PendingVehicleVerification<VehicleAgreement>>
-    >(this.url('/operating-agreements'), {
-      params: query({ page: filter.page, pageSize: filter.pageSize }),
-    });
+  ): Observable<PagedResult<VehicleAgreementReview>> {
+    return this.http.get<PagedResult<VehicleAgreementReview>>(
+      this.url('/operating-agreements'),
+      {
+        params: query({ page: filter.page, pageSize: filter.pageSize }),
+      },
+    );
   }
 
   /**
    * `GET …/vehicles/{vehicleId}/operating-agreements/{agreementId}`: one
    * agreement for review, in the queue entry's shape, whatever its status now
    * (also to confirm the outcome of a verify or reject). Needs no relation to
-   * the vehicle or the agreement. 404 `Vehicle.NotFound` for an unknown
+   * the vehicle or the agreement; `canReview` as in the queue. 404
+   * `Vehicle.NotFound` for an unknown
    * vehicle, 404 `Agreement.NotFound` for an agreement not on that vehicle.
    */
   getAgreement(
     vehicleId: string,
     agreementId: string,
-  ): Observable<PendingVehicleVerification<VehicleAgreement>> {
-    return this.http.get<PendingVehicleVerification<VehicleAgreement>>(
+  ): Observable<VehicleAgreementReview> {
+    return this.http.get<VehicleAgreementReview>(
       this.agreementUrl(vehicleId, agreementId),
     );
   }

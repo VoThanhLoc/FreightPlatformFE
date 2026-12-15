@@ -4,9 +4,8 @@ import {
 } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import {
-  PendingVehicleVerification,
-  VehicleAgreement,
   VehicleAgreementErrorCodes,
+  VehicleAgreementReview,
   VehicleVerificationErrorCodes,
 } from '@freight-platform/models';
 import { aPage, aVehicleAgreement } from '@freight-platform/models/testing';
@@ -67,7 +66,7 @@ describe('VehicleVerificationsApi', () => {
 
   describe('listPendingAgreements', () => {
     it('gets the queue without paging by default', async () => {
-      const entry: PendingVehicleVerification<VehicleAgreement> = {
+      const entry: VehicleAgreementReview = {
         vehicleId: VEHICLE,
         vehicleCode: 'VH-00000000000A',
         licensePlate: '51C12345',
@@ -75,13 +74,24 @@ describe('VehicleVerificationsApi', () => {
           id: AGREEMENT,
           status: 'PENDING_VERIFICATION',
         }),
+        canReview: true,
+      };
+      const notMine: VehicleAgreementReview = {
+        ...entry,
+        item: aVehicleAgreement({ status: 'PENDING_VERIFICATION' }),
+        canReview: false,
       };
       const result = firstValueFrom(api.listPendingAgreements());
       const request = backend.expectOne(`${root}/operating-agreements`);
       expect(request.request.method).toBe('GET');
       expect(request.request.params.keys()).toEqual([]);
-      request.flush(aPage([entry]));
-      expect((await result).items).toEqual([entry]);
+      request.flush(aPage([entry, notMine]));
+      // `canReview` is passed on as the API sent it, false included.
+      expect((await result).items).toEqual([entry, notMine]);
+      expect((await result).items.map((e) => e.canReview)).toEqual([
+        true,
+        false,
+      ]);
     });
 
     it('sends the page and page size asked for', () => {
@@ -118,11 +128,12 @@ describe('VehicleVerificationsApi', () => {
     ] as const)(
       'gets one agreement in the queue entry shape, %s too',
       async (status) => {
-        const entry: PendingVehicleVerification<VehicleAgreement> = {
+        const entry: VehicleAgreementReview = {
           vehicleId: VEHICLE,
           vehicleCode: 'VH-00000000000A',
           licensePlate: '51C12345',
           item: aVehicleAgreement({ id: AGREEMENT, status }),
+          canReview: status === 'PENDING_VERIFICATION',
         };
         const result = firstValueFrom(api.getAgreement(VEHICLE, AGREEMENT));
         const request = backend.expectOne(one);

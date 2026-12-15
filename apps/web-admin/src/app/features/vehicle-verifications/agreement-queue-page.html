@@ -43,6 +43,7 @@
         class="record"
         [attr.data-agreement-id]="row.id"
         [attr.data-status]="row.status"
+        [attr.data-reviewable]="row.reviewable"
       >
         <div class="record-head">
           <fp-ui-status-tag
@@ -60,7 +61,7 @@
             [state]="reviewState()"
             [attr.aria-label]="row.linkLabel"
           >
-            <span pButtonLabel>Review</span>
+            <span pButtonLabel>{{ row.linkText }}</span>
             <i class="pi pi-angle-right" pButtonIcon aria-hidden="true"></i>
           </a>
         </div>
@@ -70,6 +71,12 @@
           <span class="plate">{{ row.plate }}</span>
           <code class="vehicle-code">{{ row.vehicleCode }}</code>
         </p>
+        @if (row.accessNote) {
+        <p class="access-note" data-access-note>
+          <i class="pi pi-lock" aria-hidden="true"></i>
+          {{ row.accessNote }}
+        </p>
+        }
         <dl class="fields">
           <div class="field">
             <dt>Owner</dt>

@@ -22,6 +22,7 @@ import {
   someTokens,
 } from '@freight-platform/models/testing';
 import {
+  agreementReviewAccess,
   PendingAgreement,
   rejectionReasonError,
   reviewOutcome,
@@ -56,6 +57,7 @@ const entry: PendingAgreement = {
   vehicleCode: 'VH-00000000000A',
   licensePlate: '51C12345',
   item: pending,
+  canReview: true,
 };
 const otherEntry: PendingAgreement = {
   ...entry,
@@ -358,6 +360,124 @@ describe('AgreementReviewPage', () => {
       expect(el().querySelector('a.back')?.getAttribute('href')).toBe(
         '/agreement-verifications?page=3',
       );
+    });
+  });
+
+  describe('who may review (canReview)', () => {
+    const accessNote = () =>
+      el().querySelector<HTMLElement>('[data-access-note]');
+    /** The review detail as the API may send it, `canReview` included. */
+    const withCanReview = (
+      canReview: unknown,
+      item: Partial<VehicleAgreement> = {},
+    ): PendingAgreement => {
+      const body: Record<string, unknown> = {
+        ...entry,
+        item: { ...pending, ...item },
+        canReview,
+      };
+      if (canReview === 'omit') {
+        delete body['canReview'];
+      }
+      return body as unknown as PendingAgreement;
+    };
+
+    it('pending and canReview true: Verify and Reject, and no note', async () => {
+      await open();
+      await answerDetail(withCanReview(true));
+      expect(pageButton('Verify')).toBeDefined();
+      expect(pageButton('Reject')).toBeDefined();
+      expect(accessNote()).toBeNull();
+    });
+
+    it('pending and canReview false: no action, says why, and nothing can be sent', async () => {
+      await open();
+      await answerDetail(withCanReview(false));
+      expect(statusTag()).toBe('Pending verification');
+      expect(pageButton('Verify')).toBeUndefined();
+      expect(pageButton('Reject')).toBeUndefined();
+      expect(accessNote()?.dataset['access']).toBe('not-allowed');
+      expect(squash(accessNote()?.textContent)).toBe(
+        'You cannot review this agreement: you created it, or you (or an organization you belong to) are a party to it. Another administrator must review it.',
+      );
+      // Even asked for directly, nothing is offered nor sent.
+      const page = harness.fixture.debugElement.query(
+        By.directive(AgreementReviewPage),
+      ).componentInstance as unknown as {
+        ask(action: 'verify' | 'reject'): void;
+        confirm(): void;
+      };
+      page.ask('verify');
+      page.confirm();
+      await settle();
+      expect(dialog()).toBeNull();
+      expect(backend.match(() => true)).toHaveLength(0);
+    });
+
+    it.each([
+      ['missing', 'omit'],
+      ['null', null],
+      ['the string "true"', 'true'],
+      ['1', 1],
+    ])(
+      'pending and canReview %s: a contract error, never permission',
+      async (_name, value) => {
+        await open();
+        await answerDetail(withCanReview(value));
+        expect(pageButton('Verify')).toBeUndefined();
+        expect(pageButton('Reject')).toBeUndefined();
+        expect(accessNote()?.dataset['access']).toBe('unconfirmed');
+        expect(squash(accessNote()?.textContent)).toContain(
+          'could not be confirmed',
+        );
+      },
+    );
+
+    it.each(['ACTIVE', 'REJECTED', 'TERMINATED', 'EXPIRED', 'DRAFT'] as const)(
+      '%s with canReview true: its status, and no action',
+      async (status) => {
+        await open();
+        await answerDetail(withCanReview(true, { status }));
+        expect(text('.not-pending')).toBe('Not waiting for verification.');
+        expect(accessNote()).toBeNull();
+        expect(pageButton('Verify')).toBeUndefined();
+        expect(pageButton('Reject')).toBeUndefined();
+      },
+    );
+
+    it('a lost reply read again as still pending but not reviewable: no retry offered', async () => {
+      await openPending();
+      (await confirm()).error(new ProgressEvent('error'));
+      await settle();
+      await answerDetail(withCanReview(false));
+      expect(notice()?.dataset['notice']).toBe('still-pending');
+      expect(accessNote()?.dataset['access']).toBe('not-allowed');
+      expect(pageButton('Verify')).toBeUndefined();
+      expect(backend.match(() => true)).toHaveLength(0);
+    });
+
+    it('canReview never changes how an outcome is read: ACTIVE by this admin is verified', async () => {
+      await openPending();
+      (await confirm()).error(new ProgressEvent('error'));
+      await settle();
+      await answerDetail(withCanReview(false, verified));
+      expect(notice()?.dataset['notice']).toBe('verified');
+      expect(backend.match(() => true)).toHaveLength(0);
+    });
+
+    it('canReview true never turns another admin’s decision into a success', async () => {
+      await openPending();
+      refuse(await confirm('reject'), 503);
+      await settle();
+      await answerDetail(
+        withCanReview(true, {
+          status: 'REJECTED',
+          verifiedAt: '2026-12-15T08:00:00+00:00',
+          verifiedByUserId: OWNER,
+        }),
+      );
+      expect(notice()?.dataset['notice']).toBe('other-status');
+      expect(backend.match(() => true)).toHaveLength(0);
     });
   });
 
@@ -924,6 +1044,25 @@ describe('rejectionReasonError', () => {
     ['Missing papers', false],
   ])('%j refused: %s', (reason, refused) => {
     expect(rejectionReasonError(reason) !== null).toBe(refused);
+  });
+});
+
+describe('agreementReviewAccess', () => {
+  const at = (status: VehicleAgreement['status'], canReview: unknown) =>
+    ({ ...entry, item: { ...pending, status }, canReview }) as PendingAgreement;
+  it.each([
+    ['PENDING_VERIFICATION', true, 'review'],
+    ['PENDING_VERIFICATION', false, 'not-allowed'],
+    ['PENDING_VERIFICATION', undefined, 'unconfirmed'],
+    ['PENDING_VERIFICATION', null, 'unconfirmed'],
+    ['PENDING_VERIFICATION', 'true', 'unconfirmed'],
+    ['PENDING_VERIFICATION', 1, 'unconfirmed'],
+    ['ACTIVE', true, 'not-pending'],
+    ['REJECTED', true, 'not-pending'],
+    ['DRAFT', true, 'not-pending'],
+    ['ACTIVE', undefined, 'not-pending'],
+  ] as const)('%s, canReview %j: %s', (status, canReview, access) => {
+    expect(agreementReviewAccess(at(status, canReview))).toBe(access);
   });
 });
 

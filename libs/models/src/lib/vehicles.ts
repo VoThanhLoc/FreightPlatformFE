@@ -571,6 +571,22 @@ export interface PendingVehicleVerification<T> {
 }
 
 /**
+ * `AgreementReviewDto` of the platform agreement review endpoints (the queue
+ * `GET …/operating-agreements` and the review detail `GET …/vehicles/{id}/
+ * operating-agreements/{agreementId}`): the agreement with its vehicle, and
+ * whether the **signed-in reviewer** may verify or reject it.
+ *
+ * `canReview` is false when the reviewer created the agreement or is (or
+ * belongs to an organization that is) one of its parties. It says nothing
+ * about the status: review is offered only when `item.status` is
+ * `PENDING_VERIFICATION` as well. Informational only: verify and reject check
+ * everything again. Admin-only: portal agreement DTOs carry no such field.
+ */
+export interface VehicleAgreementReview extends PendingVehicleVerification<VehicleAgreement> {
+  readonly canReview: boolean;
+}
+
+/**
  * Paging of the review queues, as `PageRequest`: page 1–100000 (default 1),
  * pageSize 1–100 (default 20); otherwise 400 `Paging.Invalid`.
  */
